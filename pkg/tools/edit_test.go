@@ -287,3 +287,63 @@ func TestEditTool_AppendFile_MissingContent(t *testing.T) {
 		t.Errorf("Expected error when content is missing")
 	}
 }
+
+// TestEditTool_EditFile_CRLFTolerance verifies editing works across Windows and Linux line endings
+func TestEditTool_EditFile_CRLFTolerance(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "crlf.txt")
+	// Write file with CRLF
+	os.WriteFile(testFile, []byte("line 1\r\nline 2 to change\r\nline 3\r\n"), 0644)
+
+	tool := NewEditFileTool(tmpDir, true)
+	ctx := context.Background()
+	// Target with LF
+	args := map[string]interface{}{
+		"path":     testFile,
+		"old_text": "line 2 to change\n",
+		"new_text": "line 2 replaced\n",
+	}
+
+	result := tool.Execute(ctx, args)
+	if result.IsError {
+		t.Fatalf("Expected CRLF tolerance to succeed, got: %s", result.ForLLM)
+	}
+
+	data, err := os.ReadFile(testFile)
+	if err != nil {
+		t.Fatalf("Failed to read file: %v", err)
+	}
+	if !strings.Contains(string(data), "line 2 replaced") {
+		t.Errorf("Expected replacement in file, got: %s", string(data))
+	}
+}
+
+// TestEditTool_EditFile_WhitespaceTrimmedTolerance verifies trailing-space tolerance
+func TestEditTool_EditFile_WhitespaceTrimmedTolerance(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "whitespace.txt")
+	// File has trailing spaces on line 2
+	os.WriteFile(testFile, []byte("def hello():   \n    print('world')\n"), 0644)
+
+	tool := NewEditFileTool(tmpDir, true)
+	ctx := context.Background()
+	// old_text has no trailing spaces on line 1
+	args := map[string]interface{}{
+		"path":     testFile,
+		"old_text": "def hello():\n    print('world')",
+		"new_text": "def hello_universe():\n    print('universe')",
+	}
+
+	result := tool.Execute(ctx, args)
+	if result.IsError {
+		t.Fatalf("Expected whitespace trimmed tolerance to succeed, got: %s", result.ForLLM)
+	}
+
+	data, err := os.ReadFile(testFile)
+	if err != nil {
+		t.Fatalf("Failed to read file: %v", err)
+	}
+	if !strings.Contains(string(data), "hello_universe") {
+		t.Errorf("Expected replacement, got: %s", string(data))
+	}
+}

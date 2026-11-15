@@ -219,6 +219,10 @@ func (t *WebSearchTool) Name() string {
 	return "web_search"
 }
 
+func (t *WebSearchTool) IsReadOnly() bool {
+	return true
+}
+
 func (t *WebSearchTool) Description() string {
 	return "Search the web for current information. Returns titles, URLs, and snippets from search results."
 }
@@ -282,6 +286,10 @@ func NewWebFetchTool(maxChars int) *WebFetchTool {
 
 func (t *WebFetchTool) Name() string {
 	return "web_fetch"
+}
+
+func (t *WebFetchTool) IsReadOnly() bool {
+	return true
 }
 
 func (t *WebFetchTool) Description() string {

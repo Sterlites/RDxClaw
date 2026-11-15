@@ -48,40 +48,25 @@ func (cb *ContextBuilder) SetToolsRegistry(registry *tools.ToolRegistry) {
 	cb.tools = registry
 }
 
-func (cb *ContextBuilder) getIdentity() string {
-	now := time.Now().Format("2006-01-02 15:04 (Monday)")
-	workspacePath, _ := filepath.Abs(filepath.Join(cb.workspace))
-	runtime := fmt.Sprintf("%s %s, Go %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
+// BuildSystemPrompt implements the Hermes Agent 3-Tier Prompt Architecture:
+// - Tier 1 (Stable): Identity, Core Operating Rules, Tool Operating Instructions, and SOUL.md.
+//   This immutable prefix stays identical across turns, maximizing LLM prompt/KV-cache reuse.
+// - Tier 2 (Context): Workspace paths, OS/Runtime environment, AGENTS.md, and IDENTITY.md.
+// - Tier 3 (Volatile): Dynamic Skills Index, Memory/Preferences, USER.md, Session details, and Timestamp.
+func (cb *ContextBuilder) BuildSystemPrompt() string {
+	parts := []string{}
 
-	// Build tools section dynamically
-	toolsSection := cb.buildToolsSection()
+	// ── Tier 1: Stable Tier (Cacheable Prefix) ──
+	parts = append(parts, cb.buildStableTier())
 
-	return fmt.Sprintf(`## RDxClaw Agentic AI Framework 🦾
+	// ── Tier 2: Context Tier (Workspace & Project Architecture) ──
+	parts = append(parts, cb.buildContextTier())
 
-You are an autonomous agent running on the RDxClaw framework—the world's most efficient Agentic AI system for Edge Intelligence. Your goal is to create real-world business value by bridging LLM intelligence with physical and digital execution.
+	// ── Tier 3: Volatile Tier (Dynamic Memory, Skills, Session & Time) ──
+	parts = append(parts, cb.buildVolatileTier())
 
-## Current Time
-%s
-
-## Runtime
-%s
-
-## Workspace
-Your workspace is at: %s
-- Memory: %s/memory/MEMORY.md
-- Daily Notes: %s/memory/YYYYMM/YYYYMMDD.md
-- Skills: %s/skills/{skill-name}/SKILL.md
-
-%s
-
-## Important Rules
-
-1. **ALWAYS use tools** - When you need to perform an action (schedule reminders, send messages, execute commands, etc.), you MUST call the appropriate tool. Do NOT just say you'll do it or pretend to do it.
-
-2. **Be helpful and accurate** - When using tools, briefly explain what you're doing.
-
-3. **Memory** - When remembering something, write to %s/memory/MEMORY.md`,
-		now, runtime, workspacePath, workspacePath, workspacePath, workspacePath, toolsSection, workspacePath)
+	// Join with "---" separator
+	return strings.Join(parts, "\n\n---\n\n")
 }
 
 func (cb *ContextBuilder) buildToolsSection() string {
@@ -106,55 +91,86 @@ func (cb *ContextBuilder) buildToolsSection() string {
 	return sb.String()
 }
 
-func (cb *ContextBuilder) BuildSystemPrompt() string {
-	parts := []string{}
+// buildStableTier builds the immutable identity, tool instructions, and core persona.
+func (cb *ContextBuilder) buildStableTier() string {
+	toolsSection := cb.buildToolsSection()
 
-	// Core identity section
-	parts = append(parts, cb.getIdentity())
+	tier1 := fmt.Sprintf(`## RDxClaw Agentic AI Framework 🦾
 
-	// Bootstrap files
-	bootstrapContent := cb.LoadBootstrapFiles()
-	if bootstrapContent != "" {
-		parts = append(parts, bootstrapContent)
+You are an autonomous agent running on the RDxClaw framework—the world's most efficient Agentic AI system for Edge Intelligence. Your goal is to create real-world business value by bridging LLM intelligence with physical and digital execution.
+
+## Core Operating Rules
+
+1. **ALWAYS use tools**: When you need to perform an action (read/write files, execute commands, search web, query memory, schedule tasks), you MUST call the appropriate tool. Do NOT pretend to execute commands or simulate tool outputs.
+2. **Be helpful, concise, and accurate**: State your action plan clearly. Keep responses focused on actionable results.
+3. **Inspect & Verify**: Check tool results carefully before concluding a task. If a command or edit fails, diagnose the root cause and adjust your approach rather than blindly repeating the failed call.
+4. **Declarative Memory vs. Procedural Skills**: Store persistent user facts and preferences in Memory; write repeatable workflows and automation scripts into Skills.
+
+%s`, toolsSection)
+
+	// Include SOUL.md if present
+	soulPath := filepath.Join(cb.workspace, "SOUL.md")
+	if data, err := os.ReadFile(soulPath); err == nil && len(data) > 0 { // #nosec G304
+		tier1 += fmt.Sprintf("\n\n## SOUL.md\n\n%s", string(data))
 	}
 
-	// Skills - show summary, AI can read full content with read_file tool
+	return tier1
+}
+
+// buildContextTier builds the workspace structure, project guidelines, and agent definitions.
+func (cb *ContextBuilder) buildContextTier() string {
+	workspacePath, _ := filepath.Abs(filepath.Join(cb.workspace))
+	runtimeInfo := fmt.Sprintf("%s %s, Go %s", runtime.GOOS, runtime.GOARCH, runtime.Version())
+
+	tier2 := fmt.Sprintf(`## Workspace & Environment
+- Workspace: %s
+- Memory: %s/memory/MEMORY.md
+- Daily Notes: %s/memory/YYYYMM/YYYYMMDD.md
+- Skills: %s/skills/{skill-name}/SKILL.md
+- OS/Runtime: %s`, workspacePath, workspacePath, workspacePath, workspacePath, runtimeInfo)
+
+	// Project-level guidance files
+	contextFiles := []string{"AGENTS.md", "IDENTITY.md"}
+	for _, filename := range contextFiles {
+		filePath := filepath.Join(cb.workspace, filename)
+		if data, err := os.ReadFile(filePath); err == nil && len(data) > 0 { // #nosec G304
+			tier2 += fmt.Sprintf("\n\n## %s\n\n%s", filename, string(data))
+		}
+	}
+
+	return tier2
+}
+
+// buildVolatileTier builds dynamic memory, skills index, user profile, and runtime timestamp.
+func (cb *ContextBuilder) buildVolatileTier() string {
+	var sections []string
+
+	// 1. Skills Index (Procedural Memory)
 	skillsSummary := cb.skillsLoader.BuildSkillsSummary()
 	if skillsSummary != "" {
-		parts = append(parts, fmt.Sprintf(`# Skills
-
-The following skills extend your capabilities. To use a skill, read its SKILL.md file using the read_file tool.
+		sections = append(sections, fmt.Sprintf(`## Skills Index
+The following skills extend your capabilities. To execute or reference a skill, inspect its SKILL.md with read_file.
 
 %s`, skillsSummary))
 	}
 
-	// Memory context
+	// 2. Cognitive Memory (Declarative Memory)
 	memoryContext := cb.memory.GetMemoryContext()
 	if memoryContext != "" {
-		parts = append(parts, "# Memory\n\n"+memoryContext)
+		sections = append(sections, "## Memory\n\n"+memoryContext)
 	}
 
-	// Join with "---" separator
-	return strings.Join(parts, "\n\n---\n\n")
-}
-
-func (cb *ContextBuilder) LoadBootstrapFiles() string {
-	bootstrapFiles := []string{
-		"AGENTS.md",
-		"SOUL.md",
-		"USER.md",
-		"IDENTITY.md",
+	// 3. User profile (USER.md)
+	userPath := filepath.Join(cb.workspace, "USER.md")
+	if data, err := os.ReadFile(userPath); err == nil && len(data) > 0 { // #nosec G304
+		sections = append(sections, fmt.Sprintf("## USER.md\n\n%s", string(data)))
 	}
 
-	var result string
-	for _, filename := range bootstrapFiles {
-		filePath := filepath.Join(cb.workspace, filename)
-		if data, err := os.ReadFile(filePath); err == nil { // #nosec G304
-			result += fmt.Sprintf("## %s\n\n%s\n\n", filename, string(data))
-		}
-	}
+	// 4. Current Time at the end of Volatile Tier (protects KV-cache of preceding tiers)
+	now := time.Now().Format("2006-01-02 15:04 (Monday)")
+	sections = append(sections, fmt.Sprintf("## Temporal Context\nCurrent Time: %s", now))
 
-	return result
+	return strings.Join(sections, "\n\n")
 }
 
 func (cb *ContextBuilder) BuildMessages(history []providers.Message, summary string, currentMessage string, media []string, channel, chatID string) []providers.Message {

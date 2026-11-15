@@ -84,23 +84,80 @@ func (t *EditFileTool) Execute(ctx context.Context, args map[string]interface{})
 
 	contentStr := string(content)
 
-	if !strings.Contains(contentStr, oldText) {
-		return ErrorResult("old_text not found in file. Make sure it matches exactly")
+	// Step 1: Exact match
+	if strings.Contains(contentStr, oldText) {
+		count := strings.Count(contentStr, oldText)
+		if count > 1 {
+			return ErrorResult(fmt.Sprintf("old_text appears %d times. Please provide more context to make it unique", count))
+		}
+		newContent := strings.Replace(contentStr, oldText, newText, 1)
+		if err := os.WriteFile(resolvedPath, []byte(newContent), 0600); err != nil { // #nosec G703 G304
+			return ErrorResult(fmt.Sprintf("failed to write file: %v", err))
+		}
+		return SilentResult(fmt.Sprintf("File edited: %s", path))
 	}
 
-	count := strings.Count(contentStr, oldText)
-	if count > 1 {
-		return ErrorResult(fmt.Sprintf("old_text appears %d times. Please provide more context to make it unique", count))
+	// Step 2: Line-ending normalized match (handle CRLF vs LF)
+	hasCRLF := strings.Contains(contentStr, "\r\n")
+	normalizedContent := strings.ReplaceAll(contentStr, "\r\n", "\n")
+	normalizedOldText := strings.ReplaceAll(oldText, "\r\n", "\n")
+
+	if strings.Contains(normalizedContent, normalizedOldText) {
+		count := strings.Count(normalizedContent, normalizedOldText)
+		if count > 1 {
+			return ErrorResult(fmt.Sprintf("old_text appears %d times. Please provide more context to make it unique", count))
+		}
+		normalizedNewText := strings.ReplaceAll(newText, "\r\n", "\n")
+		newContent := strings.Replace(normalizedContent, normalizedOldText, normalizedNewText, 1)
+		if hasCRLF {
+			newContent = strings.ReplaceAll(newContent, "\n", "\r\n")
+		}
+		if err := os.WriteFile(resolvedPath, []byte(newContent), 0600); err != nil { // #nosec G703 G304
+			return ErrorResult(fmt.Sprintf("failed to write file: %v", err))
+		}
+		return SilentResult(fmt.Sprintf("File edited: %s", path))
 	}
 
-	newContent := strings.Replace(contentStr, oldText, newText, 1)
+	// Step 3: Line-trimmed matching (whitespace-tolerant)
+	fileLines := strings.Split(normalizedContent, "\n")
+	oldLines := strings.Split(normalizedOldText, "\n")
 
-	// Gosec ignored: resolvedPath is validated by validatePath above.
-	if err := os.WriteFile(resolvedPath, []byte(newContent), 0600); err != nil { // #nosec G703 G304
-		return ErrorResult(fmt.Sprintf("failed to write file: %v", err))
+	matchStart := -1
+	matchCount := 0
+	if len(oldLines) > 0 {
+		for i := 0; i <= len(fileLines)-len(oldLines); i++ {
+			matched := true
+			for j := 0; j < len(oldLines); j++ {
+				if strings.TrimRight(fileLines[i+j], " \t\r") != strings.TrimRight(oldLines[j], " \t\r") {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				matchCount++
+				matchStart = i
+			}
+		}
 	}
 
-	return SilentResult(fmt.Sprintf("File edited: %s", path))
+	if matchCount == 1 && matchStart >= 0 {
+		var newLines []string
+		newLines = append(newLines, fileLines[:matchStart]...)
+		newLines = append(newLines, strings.Split(strings.ReplaceAll(newText, "\r\n", "\n"), "\n")...)
+		newLines = append(newLines, fileLines[matchStart+len(oldLines):]...)
+		newContent := strings.Join(newLines, "\n")
+		if hasCRLF {
+			newContent = strings.ReplaceAll(newContent, "\n", "\r\n")
+		}
+		if err := os.WriteFile(resolvedPath, []byte(newContent), 0600); err != nil { // #nosec G703 G304
+			return ErrorResult(fmt.Sprintf("failed to write file: %v", err))
+		}
+		return SilentResult(fmt.Sprintf("File edited: %s", path))
+	} else if matchCount > 1 {
+		return ErrorResult(fmt.Sprintf("old_text appears %d times in trimmed matching. Please provide more context to make it unique", matchCount))
+	}
+
+	return ErrorResult("old_text not found in file. Make sure it matches exactly")
 }
 
 type AppendFileTool struct {

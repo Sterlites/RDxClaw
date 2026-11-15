@@ -286,6 +286,116 @@ func (sm *SessionManager) SetHistory(key string, history []providers.Message) {
 	}
 }
 
+// DialogueTurn represents an atomic conversational unit that cannot be severed during compaction.
+// A turn can be:
+// 1. UserTurn: A user prompt.
+// 2. ToolTurn: An assistant message with ToolCalls followed by its matching tool result messages.
+// 3. AssistantTurn: A standalone assistant final response.
+// 4. SystemTurn: A system message.
+type DialogueTurn struct {
+	Messages []providers.Message
+}
+
+// GroupIntoTurns groups a flat slice of messages into atomic DialogueTurns.
+// It guarantees that assistant tool calls and their corresponding tool results are never separated.
+func GroupIntoTurns(messages []providers.Message) []DialogueTurn {
+	var turns []DialogueTurn
+	n := len(messages)
+	i := 0
+
+	for i < n {
+		msg := messages[i]
+
+		// If assistant message with tool calls, group it with all subsequent tool messages
+		if msg.Role == "assistant" && len(msg.ToolCalls) > 0 {
+			turnMsgs := []providers.Message{msg}
+			i++
+			for i < n && messages[i].Role == "tool" {
+				turnMsgs = append(turnMsgs, messages[i])
+				i++
+			}
+			turns = append(turns, DialogueTurn{Messages: turnMsgs})
+			continue
+		}
+
+		// Standalone message (user, system, or plain assistant text)
+		turns = append(turns, DialogueTurn{Messages: []providers.Message{msg}})
+		i++
+	}
+
+	return turns
+}
+
+// FlattenTurns unpacks DialogueTurns back into a flat message slice.
+func FlattenTurns(turns []DialogueTurn) []providers.Message {
+	var msgs []providers.Message
+	for _, t := range turns {
+		msgs = append(msgs, t.Messages...)
+	}
+	return msgs
+}
+
+// CompactSession performs Hermes-style turn-atomic compaction:
+// 1. Pass 1: Semantic Tool Result Compaction — truncates oversized tool outputs (>300 chars)
+//    in older turns to concise summaries while preserving exact tool call IDs.
+// 2. Pass 2: Turn-Atomic Dropping — if still oversized, drops the oldest complete turns.
+// It returns the number of tool results truncated and turns dropped.
+func (sm *SessionManager) CompactSession(sessionKey string, targetTokens int, estimateTokenFn func([]providers.Message) int) (int, int) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+
+	session, ok := sm.sessions[sessionKey]
+	if !ok || len(session.Messages) <= 2 {
+		return 0, 0
+	}
+
+	turns := GroupIntoTurns(session.Messages)
+	if len(turns) <= 2 {
+		return 0, 0
+	}
+
+	truncatedToolResults := 0
+
+	// Pass 1: Semantic Tool Result Compaction on older turns (all except the last turn)
+	for tIdx := 0; tIdx < len(turns)-1; tIdx++ {
+		for mIdx := range turns[tIdx].Messages {
+			m := &turns[tIdx].Messages[mIdx]
+			if m.Role == "tool" && len(m.Content) > 300 {
+				origLen := len(m.Content)
+				preview := m.Content
+				if len(preview) > 120 {
+					preview = preview[:120] + "..."
+				}
+				m.Content = fmt.Sprintf("[Output truncated (%d chars) — summary: %s]", origLen, preview)
+				truncatedToolResults++
+			}
+		}
+	}
+
+	currentMsgs := FlattenTurns(turns)
+	if estimateTokenFn != nil && estimateTokenFn(currentMsgs) <= targetTokens {
+		session.Messages = currentMsgs
+		session.Updated = time.Now()
+		return truncatedToolResults, 0
+	}
+
+	// Pass 2: Turn-Atomic Dropping if still oversized
+	// Keep the most recent turns (at least 2 turns)
+	droppedTurns := 0
+	for len(turns) > 2 {
+		if estimateTokenFn != nil && estimateTokenFn(FlattenTurns(turns)) <= targetTokens {
+			break
+		}
+		// Drop oldest turn (turns[0])
+		turns = turns[1:]
+		droppedTurns++
+	}
+
+	session.Messages = FlattenTurns(turns)
+	session.Updated = time.Now()
+	return truncatedToolResults, droppedTurns
+}
+
 // SessionInfo handles the summary of a session for listing.
 type SessionInfo struct {
 	Key        string    `json:"key"`

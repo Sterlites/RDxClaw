@@ -121,6 +121,13 @@ func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msg
 	registry.Register(tools.NewEditFileTool(workspace, restrict))
 	registry.Register(tools.NewAppendFileTool(workspace, restrict))
 
+	// Codebase search tools
+	registry.Register(tools.NewGrepSearchTool(workspace, restrict))
+	registry.Register(tools.NewFileSearchTool(workspace, restrict))
+
+	// Self-improvement & Procedural skill learning (Hermes standard)
+	registry.Register(tools.NewLearnSkillTool(workspace, restrict))
+
 	// Shell execution
 	registry.Register(tools.NewExecTool(workspace, restrict))
 
@@ -1181,101 +1188,174 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 		al.sessions.AddFullMessage(opts.SessionKey, assistantMsg)
 		_ = al.sessions.Save(opts.SessionKey) // #nosec G104 - Checkpoint Turn Start
 
-		// Execute tool calls
+		// Execute tool calls (Hermes-style: concurrent read-only, sequential mutation)
 		var turnToolMS int64
+		allReadOnly := len(response.ToolCalls) > 1
 		for _, tc := range response.ToolCalls {
-			// SoTA: Check context cancellation between tool calls
-			select {
-			case <-ctx.Done():
-				logger.WarnCF("agent", "Context cancelled between tool calls",
-					map[string]interface{}{"tool": tc.Name, "iteration": iteration})
-				return finalContent, iteration, llmTotalMS, toolTotalMS, turns, ctx.Err()
-			default:
+			if !al.tools.IsReadOnly(tc.Name) {
+				allReadOnly = false
+				break
 			}
+		}
 
-			// Log tool call with arguments preview
-			argsJSON, _ := json.Marshal(tc.Arguments)
-			argsPreview := utils.Truncate(string(argsJSON), 200)
-			logger.InfoCF("agent", fmt.Sprintf("Tool call: %s(%s)", tc.Name, argsPreview),
-				map[string]interface{}{
-					"tool":      tc.Name,
-					"iteration": iteration,
-				})
+		if allReadOnly {
+			// Concurrent parallel execution for pure read-only batches
+			type toolExecOutput struct {
+				result *tools.ToolResult
+				durMS  int64
+			}
+			execResults := make([]toolExecOutput, len(response.ToolCalls))
+			var wg sync.WaitGroup
+			batchStart := time.Now()
+			stopHeartbeat := al.startHeartbeat(ctx, opts.StreamCallback, fmt.Sprintf("executing %d parallel tools", len(response.ToolCalls)))
 
-			// Create async callback for tools that implement AsyncTool
-			asyncCallback := func(callbackCtx context.Context, result *tools.ToolResult) {
-				if !result.Silent && result.ForUser != "" {
+			for idx, tc := range response.ToolCalls {
+				wg.Add(1)
+				go func(i int, call providers.ToolCall) {
+					defer wg.Done()
+					tStart := time.Now()
+					res := al.tools.ExecuteWithContext(ctx, call.Name, call.Arguments, opts.Channel, opts.ChatID, nil)
+					execResults[i] = toolExecOutput{
+						result: res,
+						durMS:  time.Since(tStart).Milliseconds(),
+					}
+				}(idx, tc)
+			}
+			wg.Wait()
+			stopHeartbeat()
+			batchDur := time.Since(batchStart).Milliseconds()
+			turnToolMS += batchDur
+			toolTotalMS += batchDur
+
+			// Process results in deterministic original order
+			for idx, tc := range response.ToolCalls {
+				toolResult := execResults[idx].result
+
+				if !toolResult.Silent && toolResult.ForUser != "" {
 					if opts.StreamCallback != nil {
-						opts.StreamCallback(">> " + strings.ReplaceAll(result.ForUser, "\n", "\n>> "))
+						opts.StreamCallback(">> (" + tc.Name + " output)\n>> " + strings.ReplaceAll(toolResult.ForUser, "\n", "\n>> "))
 					} else if opts.SendResponse {
 						al.bus.PublishOutbound(bus.OutboundMessage{
 							Channel: opts.Channel,
 							ChatID:  opts.ChatID,
-							Content: result.ForUser,
+							Content: toolResult.ForUser,
 						})
 					}
-					logger.InfoCF("agent", "Async tool completed, handling notification",
+				}
+
+				contentForLLM := toolResult.ForLLM
+				if contentForLLM == "" && toolResult.Err != nil {
+					contentForLLM = toolResult.Err.Error()
+				}
+
+				if truncated, wasTruncated := truncateToolResult(contentForLLM); wasTruncated {
+					contentForLLM = truncated
+				}
+
+				toolResultMsg := providers.Message{
+					Role:       "tool",
+					Content:    contentForLLM,
+					ToolCallID: tc.ID,
+				}
+				messages = append(messages, toolResultMsg)
+				al.sessions.AddFullMessage(opts.SessionKey, toolResultMsg)
+			}
+			_ = al.sessions.Save(opts.SessionKey) // #nosec G104
+		} else {
+			// Sequential execution for mutations or single tool calls
+			for _, tc := range response.ToolCalls {
+				// Check context cancellation between tool calls
+				select {
+				case <-ctx.Done():
+					logger.WarnCF("agent", "Context cancelled between tool calls",
+						map[string]interface{}{"tool": tc.Name, "iteration": iteration})
+					return finalContent, iteration, llmTotalMS, toolTotalMS, turns, ctx.Err()
+				default:
+				}
+
+				// Log tool call with arguments preview
+				argsJSON, _ := json.Marshal(tc.Arguments)
+				argsPreview := utils.Truncate(string(argsJSON), 200)
+				logger.InfoCF("agent", fmt.Sprintf("Tool call: %s(%s)", tc.Name, argsPreview),
+					map[string]interface{}{
+						"tool":      tc.Name,
+						"iteration": iteration,
+					})
+
+				// Create async callback for tools that implement AsyncTool
+				asyncCallback := func(callbackCtx context.Context, result *tools.ToolResult) {
+					if !result.Silent && result.ForUser != "" {
+						if opts.StreamCallback != nil {
+							opts.StreamCallback(">> " + strings.ReplaceAll(result.ForUser, "\n", "\n>> "))
+						} else if opts.SendResponse {
+							al.bus.PublishOutbound(bus.OutboundMessage{
+								Channel: opts.Channel,
+								ChatID:  opts.ChatID,
+								Content: result.ForUser,
+							})
+						}
+						logger.InfoCF("agent", "Async tool completed, handling notification",
+							map[string]interface{}{
+								"tool":        tc.Name,
+								"content_len": len(result.ForUser),
+							})
+					}
+				}
+
+				toolStart := time.Now()
+				stopToolHeartbeat := al.startHeartbeat(ctx, opts.StreamCallback, fmt.Sprintf("executing %s", tc.Name))
+				toolResult := al.tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, opts.Channel, opts.ChatID, asyncCallback)
+				stopToolHeartbeat()
+				toolDur := time.Since(toolStart).Milliseconds()
+				turnToolMS += toolDur
+				toolTotalMS += toolDur
+
+				// Send ForUser content to user immediately if not Silent
+				if !toolResult.Silent && toolResult.ForUser != "" {
+					if opts.StreamCallback != nil {
+						opts.StreamCallback(">> (" + tc.Name + " output)\n>> " + strings.ReplaceAll(toolResult.ForUser, "\n", "\n>> "))
+					} else if opts.SendResponse {
+						al.bus.PublishOutbound(bus.OutboundMessage{
+							Channel: opts.Channel,
+							ChatID:  opts.ChatID,
+							Content: toolResult.ForUser,
+						})
+					}
+					logger.DebugCF("agent", "Sent tool result to user",
 						map[string]interface{}{
 							"tool":        tc.Name,
-							"content_len": len(result.ForUser),
+							"content_len": len(toolResult.ForUser),
 						})
 				}
-			}
 
-			toolStart := time.Now()
-			stopToolHeartbeat := al.startHeartbeat(ctx, opts.StreamCallback, fmt.Sprintf("executing %s", tc.Name))
-			toolResult := al.tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, opts.Channel, opts.ChatID, asyncCallback)
-			stopToolHeartbeat()
-			toolDur := time.Since(toolStart).Milliseconds()
-			turnToolMS += toolDur
-			toolTotalMS += toolDur
-
-			// Send ForUser content to user immediately if not Silent
-			if !toolResult.Silent && toolResult.ForUser != "" {
-				if opts.StreamCallback != nil {
-					// We prefix it so the user knows it's an action/tool update
-					opts.StreamCallback(">> (" + tc.Name + " output)\n>> " + strings.ReplaceAll(toolResult.ForUser, "\n", "\n>> "))
-				} else if opts.SendResponse {
-					al.bus.PublishOutbound(bus.OutboundMessage{
-						Channel: opts.Channel,
-						ChatID:  opts.ChatID,
-						Content: toolResult.ForUser,
-					})
+				// Determine content for LLM based on tool result
+				contentForLLM := toolResult.ForLLM
+				if contentForLLM == "" && toolResult.Err != nil {
+					contentForLLM = toolResult.Err.Error()
 				}
-				logger.DebugCF("agent", "Sent tool result to user",
-					map[string]interface{}{
-						"tool":        tc.Name,
-						"content_len": len(toolResult.ForUser),
-					})
-			}
 
-			// Determine content for LLM based on tool result
-			contentForLLM := toolResult.ForLLM
-			if contentForLLM == "" && toolResult.Err != nil {
-				contentForLLM = toolResult.Err.Error()
-			}
+				// SoTA: Tool result size guard — truncate oversized results
+				if truncated, wasTruncated := truncateToolResult(contentForLLM); wasTruncated {
+					logger.WarnCF("agent", "Tool result truncated (exceeds size limit)",
+						map[string]interface{}{
+							"tool":          tc.Name,
+							"original_size": len(contentForLLM),
+							"max_size":      MaxToolResultBytes,
+						})
+					contentForLLM = truncated
+				}
 
-			// SoTA: Tool result size guard — truncate oversized results
-			if truncated, wasTruncated := truncateToolResult(contentForLLM); wasTruncated {
-				logger.WarnCF("agent", "Tool result truncated (exceeds size limit)",
-					map[string]interface{}{
-						"tool":          tc.Name,
-						"original_size": len(contentForLLM),
-						"max_size":      MaxToolResultBytes,
-					})
-				contentForLLM = truncated
-			}
+				toolResultMsg := providers.Message{
+					Role:       "tool",
+					Content:    contentForLLM,
+					ToolCallID: tc.ID,
+				}
+				messages = append(messages, toolResultMsg)
 
-			toolResultMsg := providers.Message{
-				Role:       "tool",
-				Content:    contentForLLM,
-				ToolCallID: tc.ID,
+				// Save tool result message to session
+				al.sessions.AddFullMessage(opts.SessionKey, toolResultMsg)
+				_ = al.sessions.Save(opts.SessionKey) // #nosec G104 - Checkpoint Action Complete
 			}
-			messages = append(messages, toolResultMsg)
-
-			// Save tool result message to session
-			al.sessions.AddFullMessage(opts.SessionKey, toolResultMsg)
-			_ = al.sessions.Save(opts.SessionKey) // #nosec G104 - Checkpoint Action Complete
 		}
 
 		turns = append(turns, IterationStats{
@@ -1423,62 +1503,20 @@ func (al *AgentLoop) maybeSummarize(sessionKey, channel, chatID string) {
 }
 
 // forceCompression aggressively reduces context when the limit is hit.
-// It drops the oldest 50% of messages (keeping system prompt and last user message).
+// Following the Hermes Agent turn-atomic compaction pattern:
+// 1. Semantic compaction: Truncates oversized past tool results to compact summaries.
+// 2. Turn-atomic pruning: Drops the oldest complete dialogue turns, never severing
+//    assistant tool calls from their tool results, preventing 400 Bad Request API errors.
 func (al *AgentLoop) forceCompression(sessionKey string) {
-	history := al.sessions.GetHistory(sessionKey)
-	if len(history) <= 4 {
-		return
-	}
-
-	// Keep system prompt (usually [0]) and the very last message (user's trigger)
-	// We want to drop the oldest half of the *conversation*
-	// Assuming [0] is system, [1:] is conversation
-	conversation := history[1 : len(history)-1]
-	if len(conversation) == 0 {
-		return
-	}
-
-	// Helper to find the mid-point of the conversation
-	mid := len(conversation) / 2
-
-	// New history structure:
-	// 1. System Prompt
-	// 2. [Summary of dropped part] - synthesized
-	// 3. Second half of conversation
-	// 4. Last message
-
-	// Simplified approach for emergency: Drop first half of conversation
-	// and rely on existing summary if present, or create a placeholder.
-
-	droppedCount := mid
-	keptConversation := conversation[mid:]
-
-	newHistory := make([]providers.Message, 0)
-	newHistory = append(newHistory, history[0]) // System prompt
-
-	// Add a note about compression
-	compressionNote := fmt.Sprintf("[System: Emergency compression dropped %d oldest messages due to context limit]", droppedCount)
-	// If there was an existing summary, we might lose it if it was in the dropped part (which is just messages).
-	// The summary is stored separately in session.Summary, so it persists!
-	// We just need to ensure the user knows there's a gap.
-
-	// We only modify the messages list here
-	newHistory = append(newHistory, providers.Message{
-		Role:    "system",
-		Content: compressionNote,
-	})
-
-	newHistory = append(newHistory, keptConversation...)
-	newHistory = append(newHistory, history[len(history)-1]) // Last message
-
-	// Update session
-	al.sessions.SetHistory(sessionKey, newHistory)
+	targetTokens := al.contextWindow * 60 / 100 // Target 60% of context window
+	truncatedResults, droppedTurns := al.sessions.CompactSession(sessionKey, targetTokens, al.estimateTokens)
 	_ = al.sessions.Save(sessionKey) // #nosec G104
 
-	logger.WarnCF("agent", "Forced compression executed", map[string]interface{}{
-		"session_key":  sessionKey,
-		"dropped_msgs": droppedCount,
-		"new_count":    len(newHistory),
+	logger.WarnCF("agent", "Turn-atomic compression executed", map[string]interface{}{
+		"session_key":            sessionKey,
+		"truncated_tool_results": truncatedResults,
+		"dropped_turns":          droppedTurns,
+		"new_message_count":      len(al.sessions.GetHistory(sessionKey)),
 	})
 }
 

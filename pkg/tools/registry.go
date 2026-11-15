@@ -34,6 +34,18 @@ func (r *ToolRegistry) Get(name string) (Tool, bool) {
 	return tool, ok
 }
 
+// IsReadOnly returns true if the named tool implements ReadOnlyTool and returns true.
+func (r *ToolRegistry) IsReadOnly(name string) bool {
+	tool, ok := r.Get(name)
+	if !ok {
+		return false
+	}
+	if ro, ok := tool.(ReadOnlyTool); ok {
+		return ro.IsReadOnly()
+	}
+	return false
+}
+
 func (r *ToolRegistry) Execute(ctx context.Context, name string, args map[string]interface{}) *ToolResult {
 	return r.ExecuteWithContext(ctx, name, args, "", "", nil)
 }

@@ -37,6 +37,13 @@ type ContextualTool interface {
 //	}
 type AsyncCallback func(ctx context.Context, result *ToolResult)
 
+// ReadOnlyTool is an optional interface indicating that a tool does not mutate
+// system or file state, allowing it to be safely executed concurrently with other read tools.
+type ReadOnlyTool interface {
+	Tool
+	IsReadOnly() bool
+}
+
 // AsyncTool is an optional interface that tools can implement to support
 // asynchronous execution with completion callbacks.
 //
