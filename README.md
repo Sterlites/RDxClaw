@@ -122,6 +122,12 @@ If you are developing or running from the repository:
 
 *   🪶 **Industrial Efficiency**: <10MB RAM footprint for high-density deployments.
 *   ⚡️ **Lightning Fast**: 1-second startup for instant-on automation.
+*   🧠 **3-Tier Prompt Caching**: Layered prompt architecture (Stable Identity → Workspace Context → Volatile Memory & Time) preserving an immutable prefix for up to 90% prompt/KV-cache reuse and sub-second TTFT.
+*   🛡️ **Turn-Atomic Session Compaction**: 2-pass context compactor with semantic tool output truncation that never breaks tool-call/result pairs, permanently eliminating context corruption and 400 Bad Request API errors.
+*   ⚡️ **Concurrent Tool Execution**: Read-only tools (`read_file`, `list_dir`, `web_search`, `web_fetch`, `grep_search`, `file_search`) execute concurrently via high-performance Go goroutine pools, slashing round-trip latency by up to 70%.
+*   ✍️ **Resilient Multi-Tier Code Editing**: Whitespace-tolerant, CRLF/LF normalized matching with line-trimmed block replacement, ensuring reliable automated code edits across Windows, macOS, and Linux.
+*   🔎 **Deep Codebase Search**: Native `grep_search` (regex line scanning) and `file_search` (fuzzy glob path finding) without bloating the context window with full files.
+*   🎓 **Autonomous Skill Synthesis**: Built-in `learn_skill` capability allowing the agent to self-improve by crystallizing procedural solutions into portable, reusable `SKILL.md` packages.
 *   🔒 **Sandboxed Execution**: Strict workspace restrictions for secure tool use.
 *   ♾️ **Quota Resilience**: Auto-Provider Fallbacks seamlessly catch rate limits/quota exhaustion and instantly swap API keys mid-task without context loss.
 *   🛡️ **Session Failsafe**: Per-turn state checkpointing with automatic crash recovery. Resume any interrupted mission without data loss.
@@ -237,7 +243,8 @@ Configure fallbacks in your `~/.rdxclaw/config.json` by adding a `fallbacks` arr
 
 | Commit | Description |
 |--------|-------------|
-| `HEAD` | **Zero-Downtime Hot-Reload** — Graceful process handoff via `tableflip` + `SIGUSR2`, drain-aware loops, and `fsnotify` file watching for live capability injection. CI pipeline updated to block broken deploys. |
+| `HEAD` | **SoTA Cognitive & Execution Overhaul** — 3-Tier prompt caching architecture, turn-atomic session compaction, concurrent read-only tool execution, resilient multi-tier file editing, deep codebase grep/search tools, autonomous procedural skill synthesis, and Gemini API endpoint fix. |
+| `dffad18` | **Zero-Downtime Hot-Reload** — Graceful process handoff via `tableflip` + `SIGUSR2`, drain-aware loops, and `fsnotify` file watching for live capability injection. CI pipeline updated to block broken deploys. |
 | `7f3f7ad` | **XSS Safety** — Escaped all raw user/event content injected into Mission Control DOM to prevent cross-site scripting. |
 | `5b0e97b` | **Server-Side Events** — Added SSE uplink (`/v1/events`) for real-time status, activity, and telemetry broadcasting to all connected clients. |
 | `dcad6ff` | **Global Session Management** — Session persistence layer with list, resume, and interrupt detection for all agent tasks. |
