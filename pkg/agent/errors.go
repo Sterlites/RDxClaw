@@ -13,6 +13,7 @@ import (
 	"math/rand"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrorKind classifies LLM errors into recovery categories.
@@ -82,7 +83,11 @@ func classifyLLMError(err error) ErrorKind {
 	// Match patterns like "token limit", "context length exceeded",
 	// "max.*token", "InvalidParameter...tokens", etc.
 	contextOverflowPatterns := []string{
-		"token",
+		"token limit",
+		"maximum token",
+		"max token",
+		"too many tokens",
+		"tokens exceed",
 		"context length",
 		"context_length",
 		"context window",
@@ -299,12 +304,24 @@ const MaxToolResultBytes = 100 * 1024 // 100KB
 
 // truncateToolResult truncates a tool result string if it exceeds MaxToolResultBytes.
 // Returns the (possibly truncated) string and whether truncation occurred.
+// truncateUTF8Bytes slices s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func truncateToolResult(content string) (string, bool) {
 	if len(content) <= MaxToolResultBytes {
 		return content, false
 	}
-	// Keep the first portion and append a truncation marker
-	return content[:MaxToolResultBytes] + "\n...[TRUNCATED: output exceeded 100KB limit]...", true
+	// Keep the first portion without splitting multi-byte UTF-8 runes and append a truncation marker
+	return truncateUTF8Bytes(content, MaxToolResultBytes) + "\n...[TRUNCATED: output exceeded 100KB limit]...", true
 }
 
 // MaxOverflowCompactionAttempts is the maximum number of context overflow
