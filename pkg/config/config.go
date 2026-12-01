@@ -6,10 +6,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
+	"gopkg.in/yaml.v3"
 )
 
 // FlexibleStringSlice is a []string that also accepts JSON numbers,
@@ -294,15 +296,30 @@ func LoadConfig(path string) (*Config, error) {
 
 	cfg := DefaultConfig()
 
+	// Support both config.yaml and config.json seamlessly
+	resolvedPath := path
+	if _, statErr := os.Stat(resolvedPath); os.IsNotExist(statErr) {
+		ext := strings.ToLower(filepath.Ext(resolvedPath))
+		if ext == ".json" {
+			yamlAlt := strings.TrimSuffix(resolvedPath, filepath.Ext(resolvedPath)) + ".yaml"
+			if _, err := os.Stat(yamlAlt); err == nil {
+				resolvedPath = yamlAlt
+			}
+		} else if ext == ".yaml" || ext == ".yml" {
+			jsonAlt := strings.TrimSuffix(resolvedPath, filepath.Ext(resolvedPath)) + ".json"
+			if _, err := os.Stat(jsonAlt); err == nil {
+				resolvedPath = jsonAlt
+			}
+		}
+	}
+
 	// Gosec ignored: path is the application config path.
-	data, err := os.ReadFile(path) // #nosec G304
+	data, err := os.ReadFile(resolvedPath) // #nosec G304
 	if err != nil {
-		if os.IsNotExist(err) {
-			// If file doesn't exist, we still want to parse env vars
-		} else {
+		if !os.IsNotExist(err) {
 			return nil, err
 		}
-	} else if err := json.Unmarshal(data, cfg); err != nil {
+	} else if err := unmarshalConfigData(resolvedPath, data, cfg); err != nil {
 		return nil, err
 	}
 
@@ -314,7 +331,7 @@ func LoadConfig(path string) (*Config, error) {
 	globalKey := os.Getenv("RDXCLAW_API_KEY")
 	globalBase := os.Getenv("RDXCLAW_APIBASE")
 
-	// Fallback for server API key: if RDXCLAW_SERVER_API_KEY is not set, 
+	// Fallback for server API key: if RDXCLAW_SERVER_API_KEY is not set,
 	// use RDXCLAW_API_KEY (seamless experience for single-key setups)
 	if cfg.API.APIKey == "" && globalKey != "" {
 		cfg.API.APIKey = globalKey
@@ -370,6 +387,22 @@ func updateProviderConfig(cfg *Config, providerName string, key string, base str
 			target.APIBase = base
 		}
 	}
+}
+
+func unmarshalConfigData(path string, data []byte, cfg *Config) error {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".yaml" || ext == ".yml" {
+		var generic map[string]interface{}
+		if err := yaml.Unmarshal(data, &generic); err != nil {
+			return err
+		}
+		jsonBytes, err := json.Marshal(generic)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(jsonBytes, cfg)
+	}
+	return json.Unmarshal(data, cfg)
 }
 
 func SaveConfig(path string, cfg *Config) error {

@@ -1,9 +1,9 @@
 package api
 
 import (
-	"time"
 	"github.com/Sterlites/RDxClaw/pkg/agent"
 	"github.com/Sterlites/RDxClaw/pkg/session"
+	"time"
 )
 
 // --- Session & Recovery Types ---
@@ -99,18 +99,18 @@ type WebhookEvent struct {
 
 // StatusResponse contains the server health and agent status.
 type StatusResponse struct {
-	Status       string          `json:"status"`
-	Version      string          `json:"version"`
-	Uptime       string          `json:"uptime"`
-	StartedAt    time.Time       `json:"started_at"`
-	Agent        AgentStatus     `json:"agent"`
-	Skills       SkillsStatus    `json:"skills"`
-	ActiveAgents int             `json:"active_agents"`
-	RecentEvents []ActivityEvent `json:"recent_events,omitempty"`
+	Status       string                 `json:"status"`
+	Version      string                 `json:"version"`
+	Uptime       string                 `json:"uptime"`
+	StartedAt    time.Time              `json:"started_at"`
+	Agent        AgentStatus            `json:"agent"`
+	Skills       SkillsStatus           `json:"skills"`
+	ActiveAgents int                    `json:"active_agents"`
+	RecentEvents []ActivityEvent        `json:"recent_events,omitempty"`
 	Cron         map[string]interface{} `json:"cron,omitempty"`
-	System       SystemStats     `json:"system"`
-	Workspace    WorkspaceStats  `json:"workspace"`
-	Telemetry    *TelemetryInfo  `json:"telemetry,omitempty"`
+	System       SystemStats            `json:"system"`
+	Workspace    WorkspaceStats         `json:"workspace"`
+	Telemetry    *TelemetryInfo         `json:"telemetry,omitempty"`
 }
 
 type TelemetryInfo struct {
@@ -191,7 +191,6 @@ type FileContentResponse struct {
 type ErrorResponse struct {
 	Error ErrorDetail `json:"error"`
 }
-
 
 // ErrorDetail contains error information.
 type ErrorDetail struct {

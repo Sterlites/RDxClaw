@@ -64,16 +64,16 @@ func extractToolCallsFromText(text string) []ToolCall {
 			continue
 		}
 		midIdx += cursor
-		
+
 		name := strings.TrimSpace(text[startIdx+len(tagStart) : midIdx])
-		
+
 		argCursor := midIdx + len(argStart)
 		endIdx := strings.Index(text[argCursor:], tagEnd)
 		if endIdx == -1 {
 			continue
 		}
 		endIdx += argCursor
-		
+
 		argsStr := strings.TrimSpace(text[argCursor:endIdx])
 		var args map[string]interface{}
 		_ = json.Unmarshal([]byte(argsStr), &args)
@@ -98,7 +98,7 @@ func extractToolCallsFromText(text string) []ToolCall {
 				Arguments: argsStr,
 			},
 		})
-		
+
 		cursor = endIdx + len(tagEnd)
 	}
 

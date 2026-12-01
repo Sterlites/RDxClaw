@@ -268,7 +268,7 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 }
 
 // UsageAccumulator tracks cumulative token usage across all LLM calls within
-// a single request turn. RDxClaw's UsageAccumulator 
+// a single request turn. RDxClaw's UsageAccumulator
 // prevents inflated context-size reporting by separating accumulated totals
 // from per-call snapshots.
 type UsageAccumulator struct {

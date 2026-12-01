@@ -337,9 +337,10 @@ func FlattenTurns(turns []DialogueTurn) []providers.Message {
 }
 
 // CompactSession performs Hermes-style turn-atomic compaction:
-// 1. Pass 1: Semantic Tool Result Compaction — truncates oversized tool outputs (>300 chars)
-//    in older turns to concise summaries while preserving exact tool call IDs.
-// 2. Pass 2: Turn-Atomic Dropping — if still oversized, drops the oldest complete turns.
+//  1. Pass 1: Semantic Tool Result Compaction — truncates oversized tool outputs (>300 chars)
+//     in older turns to concise summaries while preserving exact tool call IDs.
+//  2. Pass 2: Turn-Atomic Dropping — if still oversized, drops the oldest complete turns.
+//
 // It returns the number of tool results truncated and turns dropped.
 func (sm *SessionManager) CompactSession(sessionKey string, targetTokens int, estimateTokenFn func([]providers.Message) int) (int, int) {
 	sm.mu.Lock()

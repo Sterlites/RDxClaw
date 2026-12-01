@@ -401,7 +401,7 @@ func TestCodexCliProvider_GetDefaultModel(t *testing.T) {
 func createMockCodexCLI(t *testing.T, events []string) string {
 	t.Helper()
 	tmpDir := t.TempDir()
-	
+
 	name := "codex"
 	isWindows := os.PathSeparator == '\\'
 	if isWindows {
@@ -494,7 +494,7 @@ func TestCodexCliProvider_MockCLI_WithModel(t *testing.T) {
 		name += ".bat"
 	}
 	scriptPath := filepath.Join(tmpDir, name)
-	
+
 	argsFile := filepath.Join(tmpDir, "args.txt")
 	var script string
 	if isWindows {
