@@ -1,0 +1,81 @@
+name: Release Static Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.3.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Cross-Compile & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Generate embedded assets & run verification
+        run: |
+          go generate ./...
+          go vet ./...
+          go test ./...
+
+      - name: Build static cross-platform binaries
+        shell: bash
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          GIT_COMMIT=$(git rev-parse --short=8 HEAD)
+          BUILD_TIME=$(date -u +%FT%TZ)
+          GO_VER=$(go version | awk '{print $3}')
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.gitCommit=${GIT_COMMIT} -X main.buildTime=${BUILD_TIME} -X main.goVersion=${GO_VER}"
+
+          targets=(
+            "linux/amd64/rdxclaw-linux-amd64"
+            "linux/arm64/rdxclaw-linux-arm64"
+            "darwin/amd64/rdxclaw-darwin-amd64"
+            "darwin/arm64/rdxclaw-darwin-arm64"
+            "windows/amd64/rdxclaw-windows-amd64.exe"
+          )
+
+          for entry in "${targets[@]}"; do
+            IFS='/' read -r goos goarch outname <<< "$entry"
+            echo "Building ${outname} (${goos}/${goarch})..."
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags "${LDFLAGS}" -o "dist/${outname}" ./cmd/rdxclaw
+          done
+
+          (cd dist && sha256sum rdxclaw-* > checksums.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/rdxclaw-linux-amd64
+            dist/rdxclaw-linux-arm64
+            dist/rdxclaw-darwin-amd64
+            dist/rdxclaw-darwin-arm64
+            dist/rdxclaw-windows-amd64.exe
+            dist/checksums.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

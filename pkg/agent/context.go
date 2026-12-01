@@ -49,10 +49,10 @@ func (cb *ContextBuilder) SetToolsRegistry(registry *tools.ToolRegistry) {
 }
 
 // BuildSystemPrompt implements the Hermes Agent 3-Tier Prompt Architecture:
-// - Tier 1 (Stable): Identity, Core Operating Rules, Tool Operating Instructions, and SOUL.md.
-//   This immutable prefix stays identical across turns, maximizing LLM prompt/KV-cache reuse.
-// - Tier 2 (Context): Workspace paths, OS/Runtime environment, AGENTS.md, and IDENTITY.md.
-// - Tier 3 (Volatile): Dynamic Skills Index, Memory/Preferences, USER.md, Session details, and Timestamp.
+//   - Tier 1 (Stable): Identity, Core Operating Rules, Tool Operating Instructions, and SOUL.md.
+//     This immutable prefix stays identical across turns, maximizing LLM prompt/KV-cache reuse.
+//   - Tier 2 (Context): Workspace paths, OS/Runtime environment, AGENTS.md, and IDENTITY.md.
+//   - Tier 3 (Volatile): Dynamic Skills Index, Memory/Preferences, USER.md, Session details, and Timestamp.
 func (cb *ContextBuilder) BuildSystemPrompt() string {
 	parts := []string{}
 
@@ -251,6 +251,7 @@ func (cb *ContextBuilder) AddAssistantMessage(messages []providers.Message, cont
 	messages = append(messages, msg)
 	return messages
 }
+
 // GetSkillsInfo returns information about loaded skills.
 func (cb *ContextBuilder) GetSkillsInfo() map[string]interface{} {
 	allSkills := cb.skillsLoader.ListSkills()

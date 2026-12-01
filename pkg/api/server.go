@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	ichannels "github.com/Sterlites/RDxClaw/internal/channels"
 	"github.com/Sterlites/RDxClaw/pkg/agent"
 	"github.com/Sterlites/RDxClaw/pkg/bus"
 	"github.com/Sterlites/RDxClaw/pkg/skills"
@@ -27,18 +28,20 @@ import (
 var embeddedWebFS embed.FS
 
 type Server struct {
-	agentLoop *agent.AgentLoop
-	msgBus    *bus.MessageBus
-	loader    *skills.SkillsLoader
-	config    ServerConfig
-	startedAt time.Time
-	version   string
-	events    []ActivityEvent
-	eventsMu  sync.RWMutex
-	workspace string
-	clients      map[chan string]bool
-	clientsMu    sync.Mutex
-	httpRequests atomic.Uint64
+	agentLoop       *agent.AgentLoop
+	msgBus          *bus.MessageBus
+	loader          *skills.SkillsLoader
+	config          ServerConfig
+	startedAt       time.Time
+	version         string
+	events          []ActivityEvent
+	eventsMu        sync.RWMutex
+	workspace       string
+	clients         map[chan string]bool
+	clientsMu       sync.Mutex
+	httpRequests    atomic.Uint64
+	pairingStore    *ichannels.PairingStore
+	channelStatusFn func() []ichannels.ChannelStatus
 }
 
 type sseEnvelope struct {
@@ -150,13 +153,13 @@ func (s *Server) Start() error {
 	if err != nil {
 		return fmt.Errorf("failed to prepare embedded web fs: %v", err)
 	}
-	
-	// Serve static files from the embedded FS. 
+
+	// Serve static files from the embedded FS.
 	// The pattern "GET /" acts as a catch-all for GET requests not matched by other routes.
-	
+
 	// Serve static files from the embedded FS.
 	fileServer := http.FileServer(http.FS(webContent))
-	
+
 	// Specific handler for root to ensure index.html is served correctly without redirect loops
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		index, err := fs.ReadFile(webContent, "index.html")
@@ -194,6 +197,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /ready", s.handleHealth)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
+	mux.HandleFunc("GET /v1/channels", s.handleChannelsStatus)
+	mux.HandleFunc("POST /v1/pairing/{code}/approve", s.handleApprovePairing)
+	mux.HandleFunc("POST /v1/pairing/{code}/reject", s.handleRejectPairing)
 
 	// Apply middleware stack
 	var handler http.Handler = mux
@@ -462,7 +468,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	})
 
 	s.recordEvent("api", "info", fmt.Sprintf("Webhook received: %s", webhookPath))
-	
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"received": true,
 		"path":     webhookPath,
@@ -549,7 +555,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getWorkspaceStats() WorkspaceStats {
 	var totalSize int64
 	var count int
-	
+
 	_ = filepath.Walk(s.workspace, func(_ string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
 			return nil
@@ -596,7 +602,7 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agents := manager.ListAgents()
-	
+
 	// Prepend Primary Agent if loop is running
 	if s.agentLoop.IsRunning() {
 		primaryAgent := map[string]interface{}{
@@ -608,14 +614,14 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 			"origin_channel": "system",
 			"is_primary":     true,
 		}
-		
+
 		// Convert existing agents to []interface{} to easily prepend
 		var combined []interface{}
 		combined = append(combined, primaryAgent)
 		for _, a := range agents {
 			combined = append(combined, a)
 		}
-		
+
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"agents": combined,
 			"count":  len(combined),
@@ -1006,7 +1012,7 @@ func (s *Server) handleUpdateRecoveryConfig(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	
+
 	s.recordEvent("system", "info", fmt.Sprintf("Updated recovery config: AutoResume=%v", req.AutoResume))
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
@@ -1072,7 +1078,7 @@ func (s *Server) statusBroadcaster() {
 
 		// Re-use logic from handleStatus but simplified for broadcast
 		startupInfo := s.agentLoop.GetStartupInfo()
-		
+
 		allSkills := s.loader.ListSkills()
 		skillNames := make([]string, len(allSkills))
 		for i, skill := range allSkills {
@@ -1161,5 +1167,83 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 			Type:    "api_error",
 			Code:    code,
 		},
+	})
+}
+
+// SetPairingStore attaches a PairingStore for Mission Control pairing management.
+func (s *Server) SetPairingStore(store *ichannels.PairingStore) {
+	s.pairingStore = store
+}
+
+// SetChannelStatusProvider attaches a callback returning live Telegram/WhatsApp channel statuses.
+func (s *Server) SetChannelStatusProvider(fn func() []ichannels.ChannelStatus) {
+	s.channelStatusFn = fn
+}
+
+func (s *Server) getPairingStore() *ichannels.PairingStore {
+	if s.pairingStore != nil {
+		return s.pairingStore
+	}
+	if s.workspace != "" {
+		return ichannels.NewPairingStore(filepath.Join(filepath.Dir(s.workspace), "pairing.json"))
+	}
+	return ichannels.NewPairingStore("")
+}
+
+func (s *Server) handleChannelsStatus(w http.ResponseWriter, r *http.Request) {
+	var statuses []ichannels.ChannelStatus
+	if s.channelStatusFn != nil {
+		statuses = s.channelStatusFn()
+	} else {
+		now := time.Now()
+		statuses = []ichannels.ChannelStatus{
+			{Name: "telegram", Enabled: false, Connected: false, Details: "configure via rdxclaw onboard", UpdatedAt: now},
+			{Name: "whatsapp", Enabled: false, Connected: false, Details: "configure via rdxclaw onboard", UpdatedAt: now},
+		}
+	}
+
+	pending := s.getPairingStore().ListPending()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"channels":         statuses,
+		"pending_pairings": pending,
+	})
+}
+
+func (s *Server) handleApprovePairing(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "pairing code is required")
+		return
+	}
+
+	req, err := s.getPairingStore().Approve(code)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "pairing_not_found", err.Error())
+		return
+	}
+
+	s.recordEvent("security", "success", fmt.Sprintf("Approved %s pairing for %s", req.Channel, req.SenderID))
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"approved": true,
+		"request":  req,
+	})
+}
+
+func (s *Server) handleRejectPairing(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "pairing code is required")
+		return
+	}
+
+	if err := s.getPairingStore().Reject(code); err != nil {
+		writeError(w, http.StatusNotFound, "pairing_not_found", err.Error())
+		return
+	}
+
+	s.recordEvent("security", "info", fmt.Sprintf("Rejected pairing request %s", code))
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"rejected": true,
+		"code":     code,
 	})
 }

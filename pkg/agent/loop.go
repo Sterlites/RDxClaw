@@ -20,10 +20,10 @@ import (
 
 	"github.com/Sterlites/RDxClaw/pkg/bus"
 	"github.com/Sterlites/RDxClaw/pkg/channels"
-	"github.com/Sterlites/RDxClaw/pkg/lifecycle"
 	"github.com/Sterlites/RDxClaw/pkg/config"
 	"github.com/Sterlites/RDxClaw/pkg/constants"
 	"github.com/Sterlites/RDxClaw/pkg/knowledge"
+	"github.com/Sterlites/RDxClaw/pkg/lifecycle"
 	"github.com/Sterlites/RDxClaw/pkg/logger"
 	"github.com/Sterlites/RDxClaw/pkg/providers"
 	"github.com/Sterlites/RDxClaw/pkg/session"
@@ -55,15 +55,15 @@ type AgentLoop struct {
 	swarmManager   *swarm.Manager
 
 	// Lifecycle: zero-downtime upgrade support
-	lifecycleMgr   *lifecycle.Manager
-	inflight       sync.WaitGroup // Tracks in-flight message processing
+	lifecycleMgr *lifecycle.Manager
+	inflight     sync.WaitGroup // Tracks in-flight message processing
 
 	// Telemetry
-	telemetryMu    sync.RWMutex
-	lastLatency    *LatencyStats
-	sessionStats   map[string][]LatencyStats
-	overallTotal   LatencyStats
-	overallCount   int
+	telemetryMu  sync.RWMutex
+	lastLatency  *LatencyStats
+	sessionStats map[string][]LatencyStats
+	overallTotal LatencyStats
+	overallCount int
 }
 
 type LatencyStats struct {
@@ -98,14 +98,14 @@ type AverageStats struct {
 
 // processOptions configures how a message is processed
 type processOptions struct {
-	SessionKey      string // Session identifier for history/context
-	Channel         string // Target channel for tool execution
-	ChatID          string // Target chat ID for tool execution
-	UserMessage     string // User message content (may include prefix)
-	DefaultResponse string // Response when LLM returns empty
-	EnableSummary   bool   // Whether to trigger summarization
-	SendResponse    bool   // Whether to send response via bus
-	NoHistory       bool   // If true, don't load session history (for heartbeat)
+	SessionKey      string       // Session identifier for history/context
+	Channel         string       // Target channel for tool execution
+	ChatID          string       // Target chat ID for tool execution
+	UserMessage     string       // User message content (may include prefix)
+	DefaultResponse string       // Response when LLM returns empty
+	EnableSummary   bool         // Whether to trigger summarization
+	SendResponse    bool         // Whether to send response via bus
+	NoHistory       bool         // If true, don't load session history (for heartbeat)
 	StreamCallback  func(string) // Optional callback for intermediate chunks/thoughts
 }
 
@@ -608,8 +608,8 @@ func (al *AgentLoop) processSystemMessage(_ context.Context, msg bus.InboundMess
 		content = content[idx+8:] // Extract just the result part
 	}
 
-	// Skip internal system/subagent channels - only log, don't send to user. 
-	// Exception: CLI is frequently the origin and should be notified. 
+	// Skip internal system/subagent channels - only log, don't send to user.
+	// Exception: CLI is frequently the origin and should be notified.
 	if constants.IsInternalChannel(originChannel) && originChannel != "cli" {
 		logger.InfoCF("agent", "Subagent completed (internal system channel)",
 			map[string]interface{}{
@@ -783,29 +783,61 @@ func (al *AgentLoop) rotateProvider(ctx context.Context, channel, chatID string)
 	// Determine which provider to update
 	switch strings.ToLower(fallback.Provider) {
 	case "openai", "gpt":
-		if fallback.APIKey != "" { tempCfg.Providers.OpenAI.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.OpenAI.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.OpenAI.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.OpenAI.APIBase = fallback.APIBase
+		}
 	case "anthropic", "claude":
-		if fallback.APIKey != "" { tempCfg.Providers.Anthropic.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.Anthropic.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.Anthropic.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.Anthropic.APIBase = fallback.APIBase
+		}
 	case "gemini", "google":
-		if fallback.APIKey != "" { tempCfg.Providers.Gemini.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.Gemini.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.Gemini.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.Gemini.APIBase = fallback.APIBase
+		}
 	case "groq":
-		if fallback.APIKey != "" { tempCfg.Providers.Groq.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.Groq.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.Groq.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.Groq.APIBase = fallback.APIBase
+		}
 	case "openrouter":
-		if fallback.APIKey != "" { tempCfg.Providers.OpenRouter.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.OpenRouter.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.OpenRouter.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.OpenRouter.APIBase = fallback.APIBase
+		}
 	case "vllm":
-		if fallback.APIKey != "" { tempCfg.Providers.VLLM.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.VLLM.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.VLLM.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.VLLM.APIBase = fallback.APIBase
+		}
 	case "deepseek":
-		if fallback.APIKey != "" { tempCfg.Providers.DeepSeek.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.DeepSeek.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.DeepSeek.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.DeepSeek.APIBase = fallback.APIBase
+		}
 	case "nvidia":
-		if fallback.APIKey != "" { tempCfg.Providers.Nvidia.APIKey = fallback.APIKey }
-		if fallback.APIBase != "" { tempCfg.Providers.Nvidia.APIBase = fallback.APIBase }
+		if fallback.APIKey != "" {
+			tempCfg.Providers.Nvidia.APIKey = fallback.APIKey
+		}
+		if fallback.APIBase != "" {
+			tempCfg.Providers.Nvidia.APIBase = fallback.APIBase
+		}
 	}
 
 	newProvider, err := providers.CreateProvider(&tempCfg)
@@ -836,7 +868,7 @@ func (al *AgentLoop) rotateProvider(ctx context.Context, channel, chatID string)
 // runLLMIteration executes the LLM call loop with tool handling.
 // Returns the final content, iteration count, LLM time, tool time, turn stats, and any error.
 //
-// This is the core agent loop. It implements SoTA patterns 
+// This is the core agent loop. It implements SoTA patterns
 // for production-grade run loops:
 //   - Error classification with distinct recovery paths per error kind
 //   - Exponential backoff with jitter for transient/rate-limit errors
@@ -899,8 +931,8 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 
 		logger.DebugCF("agent", "LLM iteration",
 			map[string]interface{}{
-				"iteration":  iteration,
-				"max":        al.maxIterations,
+				"iteration":   iteration,
+				"max":         al.maxIterations,
 				"total_loops": totalLoops,
 			})
 
@@ -977,7 +1009,7 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 					// Give up on context recovery
 					logger.ErrorCF("agent", "Context overflow recovery exhausted",
 						map[string]interface{}{
-							"compaction_attempts":        overflowCompactionAttempts,
+							"compaction_attempts":       overflowCompactionAttempts,
 							"tool_truncation_attempted": toolResultTruncationAttempted,
 						})
 					break
@@ -986,9 +1018,9 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 				overflowCompactionAttempts++
 				logger.WarnCF("agent", "Context overflow, attempting compaction",
 					map[string]interface{}{
-						"error":    err.Error(),
-						"attempt":  overflowCompactionAttempts,
-						"max":      MaxOverflowCompactionAttempts,
+						"error":   err.Error(),
+						"attempt": overflowCompactionAttempts,
+						"max":     MaxOverflowCompactionAttempts,
 					})
 
 				// Notify user on first attempt
@@ -1376,11 +1408,11 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 	}
 	logger.InfoCF("agent", "LLM loop complete",
 		map[string]interface{}{
-			"iteration":      iteration,
-			"total_loops":     totalLoops,
-			"content_chars":   responseContentLen,
-			"llm_calls":       usage.CallCount,
-			"total_input_tok": usage.InputTokens,
+			"iteration":        iteration,
+			"total_loops":      totalLoops,
+			"content_chars":    responseContentLen,
+			"llm_calls":        usage.CallCount,
+			"total_input_tok":  usage.InputTokens,
 			"total_output_tok": usage.OutputTokens,
 		})
 	if response != nil {
@@ -1428,13 +1460,13 @@ func isPreamble(content string) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(strings.ToLower(content))
-	
+
 	// Suffix-based triggers
-	if strings.HasSuffix(trimmed, ":") || 
-	   strings.HasSuffix(trimmed, "following") || 
-	   strings.HasSuffix(trimmed, "follows") ||
-	   strings.HasSuffix(trimmed, "below") ||
-	   strings.HasSuffix(trimmed, "tasks") {
+	if strings.HasSuffix(trimmed, ":") ||
+		strings.HasSuffix(trimmed, "following") ||
+		strings.HasSuffix(trimmed, "follows") ||
+		strings.HasSuffix(trimmed, "below") ||
+		strings.HasSuffix(trimmed, "tasks") {
 		return true
 	}
 
@@ -1448,7 +1480,7 @@ func isPreamble(content string) bool {
 		"starting the task",
 		"comprehensive task",
 	}
-	
+
 	for _, phrase := range stallPhrases {
 		if strings.Contains(trimmed, phrase) {
 			// Check if it's very short (likely just a preamble)
@@ -1504,9 +1536,9 @@ func (al *AgentLoop) maybeSummarize(sessionKey, channel, chatID string) {
 
 // forceCompression aggressively reduces context when the limit is hit.
 // Following the Hermes Agent turn-atomic compaction pattern:
-// 1. Semantic compaction: Truncates oversized past tool results to compact summaries.
-// 2. Turn-atomic pruning: Drops the oldest complete dialogue turns, never severing
-//    assistant tool calls from their tool results, preventing 400 Bad Request API errors.
+//  1. Semantic compaction: Truncates oversized past tool results to compact summaries.
+//  2. Turn-atomic pruning: Drops the oldest complete dialogue turns, never severing
+//     assistant tool calls from their tool results, preventing 400 Bad Request API errors.
 func (al *AgentLoop) forceCompression(sessionKey string) {
 	targetTokens := al.contextWindow * 60 / 100 // Target 60% of context window
 	truncatedResults, droppedTurns := al.sessions.CompactSession(sessionKey, targetTokens, al.estimateTokens)

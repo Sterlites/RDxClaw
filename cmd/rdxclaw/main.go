@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	ichannels "github.com/Sterlites/RDxClaw/internal/channels"
+	"github.com/Sterlites/RDxClaw/internal/onboard"
 	"github.com/Sterlites/RDxClaw/pkg/agent"
 	"github.com/Sterlites/RDxClaw/pkg/api"
 	"github.com/Sterlites/RDxClaw/pkg/auth"
@@ -135,8 +137,10 @@ func main() {
 	command := os.Args[1]
 
 	switch command {
-	case "onboard":
-		onboard()
+	case "onboard", "init":
+		onboardCmd()
+	case "pair":
+		pairCmd()
 	case "agent":
 		agentCmd()
 	case "gateway":
@@ -216,7 +220,8 @@ func printHelp() {
 	fmt.Println("Usage: rdxclaw <command>")
 	fmt.Println()
 	fmt.Println("Commands:")
-	fmt.Println("  onboard     Initialize rdxclaw configuration and workspace")
+	fmt.Println("  onboard     Interactive setup wizard (alias: init)")
+	fmt.Println("  pair        Approve a 6-digit Telegram/WhatsApp pairing code")
 	fmt.Println("  agent       Interact with the agent directly")
 	fmt.Println("  auth        Manage authentication (login, logout, status)")
 	fmt.Println("  gateway     Start rdxclaw gateway")
@@ -229,7 +234,47 @@ func printHelp() {
 	fmt.Println("  version     Show version information")
 }
 
-func onboard() {
+func onboardCmd() {
+	homeDir := filepath.Dir(getConfigPath())
+	wiz := onboard.NewWizard(os.Stdin, os.Stdout, homeDir)
+	res, err := wiz.Run(context.Background())
+	if err != nil {
+		fmt.Printf("Onboarding stopped: %v\n", err)
+		return
+	}
+	// Copy embedded default skills and workspace templates
+	createWorkspaceTemplates(res.WorkspacePath)
+}
+
+func pairCmd() {
+	homeDir := filepath.Dir(getConfigPath())
+	store := ichannels.NewPairingStore(filepath.Join(homeDir, "pairing.json"))
+
+	if len(os.Args) < 3 || os.Args[2] == "list" {
+		pending := store.ListPending()
+		if len(pending) == 0 {
+			fmt.Println("No pending pairing requests.")
+			return
+		}
+		fmt.Println("Pending Pairing Requests:")
+		for _, p := range pending {
+			fmt.Printf("  Code: %s | Channel: %s | Sender: %s (%s) | Expires: %s\n",
+				p.Code, p.Channel, p.SenderName, p.SenderID, p.ExpiresAt.Format(time.RFC822))
+		}
+		fmt.Println("\nApprove with: rdxclaw pair <code>")
+		return
+	}
+
+	code := strings.TrimSpace(os.Args[2])
+	req, err := store.Approve(code)
+	if err != nil {
+		fmt.Printf("Pairing failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Approved %s user %s (%s). They can now message RDxClaw.\n", req.Channel, req.SenderName, req.SenderID)
+}
+
+func legacyOnboardUnused() {
 	configPath := getConfigPath()
 
 	if _, err := os.Stat(configPath); err == nil {

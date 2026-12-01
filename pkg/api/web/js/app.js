@@ -136,6 +136,7 @@ document.addEventListener('DOMContentLoaded', () => {
   randomGlitch();
   
   loadStatus(); // Initial paint
+  loadChannelsStatus(); // Live Telegram/WhatsApp & pairing status
   initEventSource(); // Real-time uplink
   startLocalClock(); // Local clock ticker independent of SSE
   
@@ -1226,3 +1227,77 @@ function escapeHTML(str) {
 
 // Initial render
 renderChat();
+
+
+async function loadChannelsStatus() {
+  const data = await fetchJSON('/channels');
+  const statusList = document.getElementById('channelsStatusList');
+  const qrBox = document.getElementById('whatsappQrBox');
+  const qrPayload = document.getElementById('whatsappQrPayload');
+  const pairingsList = document.getElementById('pendingPairingsList');
+  if (!data || !statusList) return;
+
+  statusList.innerHTML = '';
+  let activeQR = '';
+  (data.channels || []).forEach(ch => {
+    const badge = document.createElement('div');
+    badge.className = 'status-badge';
+    const stateLabel = ch.connected ? 'CONNECTED' : (ch.enabled ? 'UNLINKED' : 'DISABLED');
+    badge.innerHTML = `<span class="status-dot"></span> ${escapeHTML(String(ch.name).toUpperCase())}: <strong>${escapeHTML(stateLabel)}</strong> (${escapeHTML(String(ch.details || ''))})`;
+    statusList.appendChild(badge);
+    if (ch.name === 'whatsapp' && ch.qr_code) {
+      activeQR = ch.qr_code;
+    }
+  });
+
+  if (qrBox && qrPayload) {
+    if (activeQR) {
+      qrBox.style.display = 'block';
+      qrPayload.textContent = activeQR;
+    } else {
+      qrBox.style.display = 'none';
+    }
+  }
+
+  if (pairingsList) {
+    const pending = data.pending_pairings || [];
+    if (pending.length === 0) {
+      pairingsList.innerHTML = '<span class="empty-state">No pending pairing codes.</span>';
+      return;
+    }
+    pairingsList.innerHTML = '';
+    pending.forEach(req => {
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.alignItems = 'center';
+      row.style.gap = '10px';
+      row.style.marginBottom = '6px';
+
+      const info = document.createElement('span');
+      info.textContent = `[${req.channel.toUpperCase()}] Code ${req.code} — ${req.sender_name || req.sender_id}`;
+      row.appendChild(info);
+
+      const approveBtn = document.createElement('button');
+      approveBtn.className = 'btn-matrix btn-small';
+      approveBtn.textContent = 'APPROVE';
+      approveBtn.addEventListener('click', () => handlePairingAction(req.code, 'approve'));
+      row.appendChild(approveBtn);
+
+      const rejectBtn = document.createElement('button');
+      rejectBtn.className = 'btn-matrix btn-danger btn-small';
+      rejectBtn.textContent = 'REJECT';
+      rejectBtn.addEventListener('click', () => handlePairingAction(req.code, 'reject'));
+      row.appendChild(rejectBtn);
+
+      pairingsList.appendChild(row);
+    });
+  }
+}
+
+async function handlePairingAction(code, action) {
+  const res = await fetchJSON(`/pairing/${encodeURIComponent(code)}/${action}`, { method: 'POST' });
+  if (res) {
+    showToast(`PAIRING ${code}: ${action.toUpperCase()}D`, 'success');
+    loadChannelsStatus();
+  }
+}
