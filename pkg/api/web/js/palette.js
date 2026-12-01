@@ -20,7 +20,7 @@
                 const data = await fetchJSON('/agents');
                 if (data && data.agents) {
                     for (const a of data.agents) {
-                       if (!a.is_primary) await fetchJSON(`/agents/${a.id}`, { method: 'DELETE' });
+                       if (!a.is_primary) await fetchJSON(`/agents/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
                     }
                     showToast('ALL SUB-AGENTS TERMINATED', 'success');
                     loadAgents();
@@ -70,7 +70,7 @@
 
     async function renderResults(query) {
         const q = query.toLowerCase();
-        
+
         // Combine static actions with dynamic results if needed
         filteredItems = ACTIONS.filter(item => item.text.toLowerCase().includes(q));
 
@@ -96,13 +96,20 @@
         }
 
         results.innerHTML = '';
-        filteredItems.forEach((item, index) => {
+        filteredItems.forEach((item) => {
             const el = document.createElement('div');
             el.className = 'palette-item';
-            el.innerHTML = `
-                <span class="palette-text">${item.text}</span>
-                <span class="palette-type">${item.type}</span>
-            `;
+
+            const textSpan = document.createElement('span');
+            textSpan.className = 'palette-text';
+            textSpan.textContent = item.text;
+
+            const typeSpan = document.createElement('span');
+            typeSpan.className = 'palette-type';
+            typeSpan.textContent = item.type;
+
+            el.appendChild(textSpan);
+            el.appendChild(typeSpan);
             el.onclick = () => executeItem(item);
             results.appendChild(el);
         });
@@ -136,8 +143,6 @@
     // Load persisted theme
     const savedTheme = localStorage.getItem('rdx_theme');
     if (savedTheme) {
-        // Delay slightly to ensure DOM is ready if needed, 
-        // but since this script is at the end of body, it's fine.
         setTheme(savedTheme);
     }
 })();

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -8,13 +9,21 @@ import (
 	"time"
 )
 
+// constantTimeEqual compares two strings in constant time to prevent timing attacks.
+func constantTimeEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
 // --- API Key Authentication ---
 
 // AuthMiddleware validates the API key from the Authorization header.
 func AuthMiddleware(apiKey string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public endpoints that don't require auth
-		if r.URL.Path == "/v1/status" || r.URL.Path == "/health" || r.URL.Path == "/ready" ||
+		if r.URL.Path == "/v1/status" || r.URL.Path == "/health" || r.URL.Path == "/healthz" || r.URL.Path == "/ready" ||
 			r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/css/") || strings.HasPrefix(r.URL.Path, "/js/") {
 			next.ServeHTTP(w, r)
 			return
@@ -26,20 +35,20 @@ func AuthMiddleware(apiKey string, next http.Handler) http.Handler {
 			return
 		}
 
-		// Try Authorization header first
+		// Try Authorization header first (constant-time comparison)
 		authHeader := r.Header.Get("Authorization")
 		authenticated := false
 
 		if authHeader != "" {
 			parts := strings.SplitN(authHeader, " ", 2)
-			if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") && parts[1] == apiKey {
+			if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") && constantTimeEqual(parts[1], apiKey) {
 				authenticated = true
 			}
 		}
 
 		// Fallback: check query parameter (required for SSE/EventSource which cannot set headers)
 		if !authenticated {
-			if qKey := r.URL.Query().Get("api_key"); qKey != "" && qKey == apiKey {
+			if qKey := r.URL.Query().Get("api_key"); qKey != "" && constantTimeEqual(qKey, apiKey) {
 				authenticated = true
 			}
 		}
@@ -70,7 +79,7 @@ func CORSMiddleware(origins []string, next http.Handler) http.Handler {
 
 		if allowed && origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 		}
@@ -88,11 +97,13 @@ func CORSMiddleware(origins []string, next http.Handler) http.Handler {
 
 // RateLimiter implements a simple per-IP token bucket rate limiter.
 type RateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*bucket
-	rate    int           // requests per window
-	window  time.Duration // window duration
-	cleanup time.Duration // cleanup interval
+	mu       sync.Mutex
+	buckets  map[string]*bucket
+	rate     int           // requests per window
+	window   time.Duration // window duration
+	cleanup  time.Duration // cleanup interval
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 type bucket struct {
@@ -107,9 +118,17 @@ func NewRateLimiter(rate int, window time.Duration) *RateLimiter {
 		rate:    rate,
 		window:  window,
 		cleanup: 5 * time.Minute,
+		stopCh:  make(chan struct{}),
 	}
 	go rl.cleanupLoop()
 	return rl
+}
+
+// Stop terminates the background cleanup goroutine cleanly.
+func (rl *RateLimiter) Stop() {
+	rl.stopOnce.Do(func() {
+		close(rl.stopCh)
+	})
 }
 
 func (rl *RateLimiter) Allow(ip string) bool {
@@ -136,15 +155,20 @@ func (rl *RateLimiter) cleanupLoop() {
 	ticker := time.NewTicker(rl.cleanup)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		rl.mu.Lock()
-		cutoff := time.Now().Add(-2 * rl.window)
-		for ip, b := range rl.buckets {
-			if b.lastReset.Before(cutoff) {
-				delete(rl.buckets, ip)
+	for {
+		select {
+		case <-rl.stopCh:
+			return
+		case <-ticker.C:
+			rl.mu.Lock()
+			cutoff := time.Now().Add(-2 * rl.window)
+			for ip, b := range rl.buckets {
+				if b.lastReset.Before(cutoff) {
+					delete(rl.buckets, ip)
+				}
 			}
+			rl.mu.Unlock()
 		}
-		rl.mu.Unlock()
 	}
 }
 
@@ -152,8 +176,8 @@ func (rl *RateLimiter) cleanupLoop() {
 func RateLimitMiddleware(limiter *RateLimiter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public/Static assets should not be rate limited to ensure UI remains functional
-		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/css/") || 
-		   strings.HasPrefix(r.URL.Path, "/js/") || r.URL.Path == "/health" {
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/css/") ||
+			strings.HasPrefix(r.URL.Path, "/js/") || r.URL.Path == "/health" || r.URL.Path == "/healthz" {
 			next.ServeHTTP(w, r)
 			return
 		}

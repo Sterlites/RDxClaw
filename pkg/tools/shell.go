@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+var shellPathPattern = regexp.MustCompile(`(?:[A-Za-z]:\\[^\\\"'\s]+|/[^\s\"']+|(?:\.\.[/\\])+[^\s\"']+)`)
+
 type ExecTool struct {
 	workingDir          string
 	timeout             time.Duration
@@ -77,7 +79,15 @@ func (t *ExecTool) Execute(ctx context.Context, args map[string]interface{}) *To
 
 	cwd := t.workingDir
 	if wd, ok := args["working_dir"].(string); ok && wd != "" {
-		cwd = wd
+		if t.restrictToWorkspace && t.workingDir != "" {
+			validatedWD, err := validatePath(wd, t.workingDir, true)
+			if err != nil {
+				return ErrorResult(fmt.Sprintf("Command blocked by safety guard (working_dir outside workspace: %v)", err))
+			}
+			cwd = validatedWD
+		} else {
+			cwd = wd
+		}
 	}
 
 	if cwd == "" {
@@ -194,10 +204,8 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 		// Expand environment variables to see where they lead
 		expanded := os.ExpandEnv(cmd)
 
-		// Regex to find potential paths (heuristic)
-		pathPattern := regexp.MustCompile(`(?:[A-Za-z]:\\[^\\\"'\s]+|/[^\s\"']+|(?:\.\.[/\\])+[^\s\"']+)`)
-		matches := pathPattern.FindAllString(cmd, -1)
-		matches = append(matches, pathPattern.FindAllString(expanded, -1)...)
+		matches := shellPathPattern.FindAllString(cmd, -1)
+		matches = append(matches, shellPathPattern.FindAllString(expanded, -1)...)
 
 		for _, raw := range matches {
 			// Skip single dashes or dot commands
@@ -214,7 +222,7 @@ func (t *ExecTool) guardCommand(command, cwd string) string {
 			if !filepath.IsAbs(p) {
 				p = filepath.Join(cwdPath, p)
 			}
-			
+
 			absPath, err := filepath.Abs(p)
 			if err != nil {
 				continue
