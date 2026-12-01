@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sterlites/RDxClaw/pkg/providers"
 )
@@ -364,7 +365,11 @@ func (sm *SessionManager) CompactSession(sessionKey string, targetTokens int, es
 				origLen := len(m.Content)
 				preview := m.Content
 				if len(preview) > 120 {
-					preview = preview[:120] + "..."
+					cut := 120
+					for cut > 0 && !utf8.RuneStart(preview[cut]) {
+						cut--
+					}
+					preview = preview[:cut] + "..."
 				}
 				m.Content = fmt.Sprintf("[Output truncated (%d chars) — summary: %s]", origLen, preview)
 				truncatedToolResults++
@@ -373,7 +378,7 @@ func (sm *SessionManager) CompactSession(sessionKey string, targetTokens int, es
 	}
 
 	currentMsgs := FlattenTurns(turns)
-	if estimateTokenFn != nil && estimateTokenFn(currentMsgs) <= targetTokens {
+	if estimateTokenFn == nil || estimateTokenFn(currentMsgs) <= targetTokens {
 		session.Messages = currentMsgs
 		session.Updated = time.Now()
 		return truncatedToolResults, 0
@@ -383,12 +388,12 @@ func (sm *SessionManager) CompactSession(sessionKey string, targetTokens int, es
 	// Keep the most recent turns (at least 2 turns)
 	droppedTurns := 0
 	for len(turns) > 2 {
-		if estimateTokenFn != nil && estimateTokenFn(FlattenTurns(turns)) <= targetTokens {
-			break
-		}
 		// Drop oldest turn (turns[0])
 		turns = turns[1:]
 		droppedTurns++
+		if estimateTokenFn(FlattenTurns(turns)) <= targetTokens {
+			break
+		}
 	}
 
 	session.Messages = FlattenTurns(turns)

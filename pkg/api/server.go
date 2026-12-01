@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sterlites/RDxClaw/pkg/agent"
@@ -34,8 +36,20 @@ type Server struct {
 	events    []ActivityEvent
 	eventsMu  sync.RWMutex
 	workspace string
-	clients   map[chan string]bool
-	clientsMu sync.Mutex
+	clients      map[chan string]bool
+	clientsMu    sync.Mutex
+	httpRequests atomic.Uint64
+}
+
+type sseEnvelope struct {
+	Type string      `json:"type"`
+	Data interface{} `json:"data"`
+}
+
+var sseBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
 }
 
 // ServerConfig holds configuration for the API server.
@@ -65,9 +79,6 @@ func NewServer(agentLoop *agent.AgentLoop, msgBus *bus.MessageBus, loader *skill
 }
 
 func (s *Server) recordEvent(source, eventType, message string) {
-	s.eventsMu.Lock()
-	defer s.eventsMu.Unlock()
-
 	event := ActivityEvent{
 		Timestamp: time.Now(),
 		Source:    source,
@@ -75,30 +86,51 @@ func (s *Server) recordEvent(source, eventType, message string) {
 		Message:   message,
 	}
 
-	// Keep only the last 50 events
-	s.events = append(s.events, event)
-	if len(s.events) > 50 {
-		s.events = s.events[1:]
+	s.eventsMu.Lock()
+	// Keep only the last 50 events without leaking backing-array memory.
+	if len(s.events) >= 50 {
+		copy(s.events, s.events[1:])
+		s.events[len(s.events)-1] = event
+	} else {
+		s.events = append(s.events, event)
 	}
+	s.eventsMu.Unlock()
 
-	// SSE Broadcast
+	// SSE Broadcast (invoked outside eventsMu to prevent nested lock contention)
 	s.broadcast("activity", event)
 }
 
 func (s *Server) broadcast(eventType string, data interface{}) {
+	// Fast-path: skip JSON marshaling entirely when no SSE clients are connected.
 	s.clientsMu.Lock()
-	defer s.clientsMu.Unlock()
+	if len(s.clients) == 0 {
+		s.clientsMu.Unlock()
+		return
+	}
+	s.clientsMu.Unlock()
 
-	payload, err := json.Marshal(map[string]interface{}{
-		"type": eventType,
-		"data": data,
-	})
-	if err != nil {
+	buf := sseBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.WriteString("event: ")
+	buf.WriteString(eventType)
+	buf.WriteString("\ndata: ")
+
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(sseEnvelope{Type: eventType, Data: data}); err != nil {
+		sseBufPool.Put(buf)
 		slog.Error("failed to marshal broadcast payload", "error", err)
 		return
 	}
+	// json.Encoder appends one trailing newline; SSE requires a blank line terminator.
+	buf.WriteByte('\n')
+	msg := buf.String()
 
-	msg := fmt.Sprintf("event: %s\ndata: %s\n\n", eventType, string(payload))
+	if buf.Cap() <= 32*1024 {
+		sseBufPool.Put(buf)
+	}
+
+	s.clientsMu.Lock()
 	for client := range s.clients {
 		select {
 		case client <- msg:
@@ -106,6 +138,7 @@ func (s *Server) broadcast(eventType string, data interface{}) {
 			// Client channel full, skip
 		}
 	}
+	s.clientsMu.Unlock()
 }
 
 // Start starts the API server (blocking).
@@ -157,11 +190,14 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /v1/config/recovery", s.handleGetRecoveryConfig)
 	mux.HandleFunc("POST /v1/config/recovery", s.handleUpdateRecoveryConfig)
 	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /ready", s.handleHealth)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /v1/events", s.handleEvents)
 
 	// Apply middleware stack
 	var handler http.Handler = mux
+	handler = s.metricsMiddleware(handler)
 	handler = LoggingMiddleware(handler)
 
 	if s.config.RateLimit > 0 {
@@ -629,34 +665,14 @@ func (s *Server) handleGetFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Security: Ensure path is within the allowed directories
-	cleanPath := filepath.Clean(path)
-	absPath, err := filepath.Abs(cleanPath)
+	// Security: Strictly validate path stays inside workspace (blocks sibling-prefix and symlink escapes)
+	cleanPath, err := validateWorkspacePath(s.workspace, path)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", fmt.Sprintf("failed to get absolute path: %v", err))
-		return
-	}
-
-	allowed := false
-	docsDirs := []string{s.workspace, filepath.Join(s.workspace, "memory")}
-	for _, dir := range docsDirs {
-		absDir, err := filepath.Abs(dir)
-		if err != nil {
-			slog.Warn("Error getting absolute path for docs directory", "dir", dir, "err", err)
-			continue
-		}
-		if strings.HasPrefix(absPath, absDir) {
-			allowed = true
-			break
-		}
-	}
-
-	if !allowed {
 		writeError(w, http.StatusForbidden, "access_denied", "path is outside allowed documentation directories")
 		return
 	}
 
-	content, err := os.ReadFile(cleanPath)
+	content, err := os.ReadFile(cleanPath) // #nosec G304
 	if err != nil {
 		writeError(w, http.StatusNotFound, "file_not_found", fmt.Sprintf("failed to read file: %v", err))
 		return
@@ -720,31 +736,15 @@ func (s *Server) handleUpdateFileContent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Security: Ensure path is within the allowed directories
-	cleanPath := filepath.Clean(req.Path)
-	absPath, err := filepath.Abs(cleanPath)
+	// Security: Strictly validate path stays inside workspace (blocks sibling-prefix and symlink escapes)
+	cleanPath, err := validateWorkspacePath(s.workspace, req.Path)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve absolute path")
-		return
-	}
-
-	allowed := false
-	docsDirs := []string{s.workspace, filepath.Join(s.workspace, "memory")}
-	for _, dir := range docsDirs {
-		absDir, _ := filepath.Abs(dir)
-		if strings.HasPrefix(absPath, absDir) {
-			allowed = true
-			break
-		}
-	}
-
-	if !allowed {
 		writeError(w, http.StatusForbidden, "access_denied", "Access to this path is restricted")
 		return
 	}
 
 	// Write content to file
-	err = os.WriteFile(cleanPath, []byte(req.Content), 0600)
+	err = os.WriteFile(cleanPath, []byte(req.Content), 0600) // #nosec G304
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "write_error", fmt.Sprintf("Failed to save file: %v", err))
 		return
@@ -758,6 +758,183 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
 	})
+}
+
+func (s *Server) metricsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.httpRequests.Add(1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// handleHealthz returns structured diagnostic liveness/readiness health checks.
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	checks := make(map[string]string, 4)
+	status := "ok"
+	code := http.StatusOK
+
+	if s.workspace != "" {
+		if info, err := os.Stat(s.workspace); err == nil && info.IsDir() {
+			checks["workspace"] = "ok"
+		} else {
+			checks["workspace"] = "degraded"
+			status = "degraded"
+			code = http.StatusServiceUnavailable
+		}
+	} else {
+		checks["workspace"] = "unconfigured"
+	}
+
+	if s.agentLoop != nil {
+		if s.agentLoop.IsRunning() {
+			checks["agent_loop"] = "running"
+		} else {
+			checks["agent_loop"] = "idle"
+		}
+		if s.agentLoop.GetSwarmManager() != nil {
+			checks["swarm_manager"] = "ok"
+		}
+		if s.agentLoop.GetSessionManager() != nil {
+			checks["session_manager"] = "ok"
+		}
+	} else {
+		checks["agent_loop"] = "uninitialized"
+	}
+
+	writeJSON(w, code, map[string]interface{}{
+		"status":  status,
+		"version": s.version,
+		"uptime":  time.Since(s.startedAt).Round(time.Second).String(),
+		"checks":  checks,
+	})
+}
+
+// handleMetrics exposes zero-dependency Prometheus text-format runtime and operational metrics.
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	s.clientsMu.Lock()
+	sseClients := len(s.clients)
+	s.clientsMu.Unlock()
+
+	runningAgents := 0
+	totalAgents := 0
+	totalSessions := 0
+	if s.agentLoop != nil {
+		if sm := s.agentLoop.GetSwarmManager(); sm != nil {
+			runningAgents = sm.CountRunning()
+			totalAgents = len(sm.ListAgents())
+		}
+		if sess := s.agentLoop.GetSessionManager(); sess != nil {
+			totalSessions = len(sess.ListSessions())
+		}
+	}
+
+	uptimeSec := time.Since(s.startedAt).Seconds()
+	httpReqs := s.httpRequests.Load()
+
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w,
+		"# HELP rdxclaw_uptime_seconds Server uptime in seconds.\n"+
+			"# TYPE rdxclaw_uptime_seconds gauge\n"+
+			"rdxclaw_uptime_seconds %.3f\n"+
+			"# HELP rdxclaw_memory_alloc_bytes Current heap memory allocated in bytes.\n"+
+			"# TYPE rdxclaw_memory_alloc_bytes gauge\n"+
+			"rdxclaw_memory_alloc_bytes %d\n"+
+			"# HELP rdxclaw_memory_sys_bytes Total memory obtained from OS in bytes.\n"+
+			"# TYPE rdxclaw_memory_sys_bytes gauge\n"+
+			"rdxclaw_memory_sys_bytes %d\n"+
+			"# HELP rdxclaw_heap_objects Number of allocated heap objects.\n"+
+			"# TYPE rdxclaw_heap_objects gauge\n"+
+			"rdxclaw_heap_objects %d\n"+
+			"# HELP rdxclaw_goroutines Current number of goroutines.\n"+
+			"# TYPE rdxclaw_goroutines gauge\n"+
+			"rdxclaw_goroutines %d\n"+
+			"# HELP rdxclaw_gc_runs_total Total completed GC cycles.\n"+
+			"# TYPE rdxclaw_gc_runs_total counter\n"+
+			"rdxclaw_gc_runs_total %d\n"+
+			"# HELP rdxclaw_http_requests_total Total HTTP requests served.\n"+
+			"# TYPE rdxclaw_http_requests_total counter\n"+
+			"rdxclaw_http_requests_total %d\n"+
+			"# HELP rdxclaw_sse_clients_connected Currently connected SSE clients.\n"+
+			"# TYPE rdxclaw_sse_clients_connected gauge\n"+
+			"rdxclaw_sse_clients_connected %d\n"+
+			"# HELP rdxclaw_swarm_agents_running Currently running swarm agents.\n"+
+			"# TYPE rdxclaw_swarm_agents_running gauge\n"+
+			"rdxclaw_swarm_agents_running %d\n"+
+			"# HELP rdxclaw_swarm_agents_total Total tracked swarm agents.\n"+
+			"# TYPE rdxclaw_swarm_agents_total gauge\n"+
+			"rdxclaw_swarm_agents_total %d\n"+
+			"# HELP rdxclaw_sessions_total Total active/stored sessions.\n"+
+			"# TYPE rdxclaw_sessions_total gauge\n"+
+			"rdxclaw_sessions_total %d\n",
+		uptimeSec, m.Alloc, m.Sys, m.HeapObjects, runtime.NumGoroutine(),
+		m.NumGC, httpReqs, sseClients, runningAgents, totalAgents, totalSessions,
+	)
+}
+
+// validateWorkspacePath strictly verifies that reqPath resolves inside workspace,
+// preventing sibling-directory prefix bypasses (e.g. /workspace-evil) and symlink escapes.
+func validateWorkspacePath(workspace, reqPath string) (string, error) {
+	if workspace == "" || reqPath == "" {
+		return "", fmt.Errorf("workspace and path are required")
+	}
+
+	absWorkspace, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve workspace: %w", err)
+	}
+
+	var absPath string
+	if filepath.IsAbs(reqPath) {
+		absPath = filepath.Clean(reqPath)
+	} else {
+		absPath, err = filepath.Abs(filepath.Join(absWorkspace, reqPath))
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve path: %w", err)
+		}
+	}
+
+	isWithin := func(candidate, root string) bool {
+		rel, rErr := filepath.Rel(filepath.Clean(root), filepath.Clean(candidate))
+		return rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	}
+
+	if !isWithin(absPath, absWorkspace) {
+		return "", fmt.Errorf("path is outside workspace")
+	}
+
+	workspaceReal := absWorkspace
+	if resolved, err := filepath.EvalSymlinks(absWorkspace); err == nil {
+		workspaceReal = resolved
+	}
+
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		if !isWithin(resolved, workspaceReal) {
+			return "", fmt.Errorf("symlink resolves outside workspace")
+		}
+		return resolved, nil
+	} else if os.IsNotExist(err) {
+		// Walk up to the nearest existing ancestor and verify it stays inside workspaceReal.
+		for cur := filepath.Dir(absPath); ; cur = filepath.Dir(cur) {
+			if ancestor, aErr := filepath.EvalSymlinks(cur); aErr == nil {
+				if !isWithin(ancestor, workspaceReal) {
+					return "", fmt.Errorf("parent symlink resolves outside workspace")
+				}
+				break
+			} else if !os.IsNotExist(aErr) {
+				return "", aErr
+			}
+			if filepath.Dir(cur) == cur {
+				return "", fmt.Errorf("path ancestor not found")
+			}
+		}
+		return absPath, nil
+	} else {
+		return "", err
+	}
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {

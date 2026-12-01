@@ -3,11 +3,16 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
+	"time"
+
 	"github.com/Sterlites/RDxClaw/pkg/tools"
 )
 
 // SpawnTool starts a subagent asynchronously.
 type SpawnTool struct {
+	mu            sync.RWMutex
 	manager       *Manager
 	originChannel string
 	originChatID  string
@@ -42,25 +47,58 @@ func (t *SpawnTool) Parameters() map[string]interface{} {
 				"type":        "string",
 				"description": "Short label for identifying this agent",
 			},
+			"timeout_seconds": map[string]interface{}{
+				"type":        "integer",
+				"description": "Optional timeout in seconds after which the subagent is cancelled (0 = no timeout)",
+			},
 		},
 		"required": []string{"task"},
 	}
 }
 
 func (t *SpawnTool) SetContext(channel, chatID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.originChannel = channel
 	t.originChatID = chatID
 }
 
 func (t *SpawnTool) SetCallback(cb tools.AsyncCallback) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.callback = cb
+}
+
+func parseTimeoutSeconds(args map[string]interface{}) time.Duration {
+	switch v := args["timeout_seconds"].(type) {
+	case float64:
+		if v > 0 {
+			return time.Duration(v * float64(time.Second))
+		}
+	case int:
+		if v > 0 {
+			return time.Duration(v) * time.Second
+		}
+	case int64:
+		if v > 0 {
+			return time.Duration(v) * time.Second
+		}
+	}
+	return 0
 }
 
 func (t *SpawnTool) Execute(ctx context.Context, args map[string]interface{}) *tools.ToolResult {
 	task, _ := args["task"].(string)
 	label, _ := args["label"].(string)
+	timeout := parseTimeoutSeconds(args)
 
-	msg, err := t.manager.Spawn(ctx, task, label, t.originChannel, t.originChatID, t.callback)
+	t.mu.RLock()
+	originChannel := t.originChannel
+	originChatID := t.originChatID
+	cb := t.callback
+	t.mu.RUnlock()
+
+	msg, err := t.manager.SpawnWithTimeout(ctx, task, label, originChannel, originChatID, timeout, cb)
 	if err != nil {
 		return tools.ErrorResult(fmt.Sprintf("Failed to spawn agent: %v", err))
 	}
@@ -74,6 +112,7 @@ func (t *SpawnTool) Execute(ctx context.Context, args map[string]interface{}) *t
 
 // SubagentTool runs a subagent synchronously.
 type SubagentTool struct {
+	mu            sync.RWMutex
 	manager       *Manager
 	originChannel string
 	originChatID  string
@@ -88,7 +127,7 @@ func NewSubagentTool(manager *Manager) *SubagentTool {
 }
 
 func (t *SubagentTool) Name() string {
-	return "delegate_task" // Renamed from 'subagent' for clarity? Or keep 'subagent'?
+	return "delegate_task"
 }
 
 func (t *SubagentTool) Description() string {
@@ -107,12 +146,18 @@ func (t *SubagentTool) Parameters() map[string]interface{} {
 				"type":        "string",
 				"description": "Optional label",
 			},
+			"timeout_seconds": map[string]interface{}{
+				"type":        "integer",
+				"description": "Optional timeout in seconds for the delegated task (0 = no timeout)",
+			},
 		},
 		"required": []string{"task"},
 	}
 }
 
 func (t *SubagentTool) SetContext(channel, chatID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.originChannel = channel
 	t.originChatID = chatID
 }
@@ -120,29 +165,19 @@ func (t *SubagentTool) SetContext(channel, chatID string) {
 func (t *SubagentTool) Execute(ctx context.Context, args map[string]interface{}) *tools.ToolResult {
 	taskStr, _ := args["task"].(string)
 	label, _ := args["label"].(string)
+	timeout := parseTimeoutSeconds(args)
 
-	// Create a task record manually or let RunTask handle it?
-	// RunTask expects *SubagentTask.
-	// We should probably expose a cleaner API on Manager like RunSync(ctx, task, label...)
-	// But since I implemented RunTask(*SubagentTask), let's build it here.
-	// Wait, Spawn handles ID generation. I need to replicate that if I construct struct manually.
-	// I should have exposed RunSync(string, string...) on Manager.
-	// I'll fix this by adding a helper in Manager or just duplicating ID logic here?
-	// Duplicating logic is bad.
-	// I'll call Spawn and wait? No, Spawn runs in goroutine.
-	// I should add sm.CreateTask(task, label...) -> *SubagentTask.
-	// For now, let's just hack it: "sync-agent-" + time?
-	// Actually, let's update Manager.RunTask to accept strings if possible or add helper.
-	// Since I can't easily edit Manager again in this turn without conflict, I'll access tasks map directly? No, private.
-	// I'll assume I can add a helper function in tools.go or use Spawn and wait on a channel?
-	// Using Spawn and waiting on channel is safest given current API.
+	t.mu.RLock()
+	originChannel := t.originChannel
+	originChatID := t.originChatID
+	t.mu.RUnlock()
 
 	resultChan := make(chan *tools.ToolResult, 1)
 	callback := func(ctx context.Context, res *tools.ToolResult) {
 		resultChan <- res
 	}
 
-	_, err := t.manager.Spawn(ctx, taskStr, label, t.originChannel, t.originChatID, callback)
+	_, err := t.manager.SpawnWithTimeout(ctx, taskStr, label, originChannel, originChatID, timeout, callback)
 	if err != nil {
 		return tools.ErrorResult(fmt.Sprintf("Failed to delegate task: %v", err))
 	}
@@ -156,7 +191,7 @@ func (t *SubagentTool) Execute(ctx context.Context, args map[string]interface{})
 	}
 }
 
-// SwarmTool manages the swarm (list, kill, etc.).
+// SwarmTool manages the swarm (list, status, kill, kill_all).
 type SwarmTool struct {
 	manager *Manager
 }
@@ -172,7 +207,7 @@ func (t *SwarmTool) Name() string {
 }
 
 func (t *SwarmTool) Description() string {
-	return "Manage swarm agents: list active agents, check status, or kill an agent."
+	return "Manage swarm agents: list active agents, check status, kill an agent, or kill all running agents."
 }
 
 func (t *SwarmTool) Parameters() map[string]interface{} {
@@ -181,7 +216,7 @@ func (t *SwarmTool) Parameters() map[string]interface{} {
 		"properties": map[string]interface{}{
 			"action": map[string]interface{}{
 				"type":        "string",
-				"enum":        []string{"list", "status", "kill"},
+				"enum":        []string{"list", "status", "kill", "kill_all"},
 				"description": "Action to perform",
 			},
 			"agent_id": map[string]interface{}{
@@ -203,10 +238,12 @@ func (t *SwarmTool) Execute(ctx context.Context, args map[string]interface{}) *t
 		if len(agents) == 0 {
 			return &tools.ToolResult{ForLLM: "No active swarm agents."}
 		}
-		out := "Active Swarm Agents:\n"
+		var sb strings.Builder
+		sb.WriteString("Active Swarm Agents:\n")
 		for _, a := range agents {
-			out += fmt.Sprintf("- [%s] %s (Task: %s) - Status: %s\n", a.ID, a.Label, a.Task, a.Status)
+			fmt.Fprintf(&sb, "- [%s] %s (Task: %s) - Status: %s\n", a.ID, a.Label, a.Task, a.Status)
 		}
+		out := sb.String()
 		return &tools.ToolResult{ForLLM: out, ForUser: out}
 
 	case "status":
@@ -230,6 +267,11 @@ func (t *SwarmTool) Execute(ctx context.Context, args map[string]interface{}) *t
 			return tools.ErrorResult(fmt.Sprintf("Failed to kill agent: %v", err))
 		}
 		msg := fmt.Sprintf("Agent %s killed.", agentID)
+		return &tools.ToolResult{ForLLM: msg, ForUser: msg}
+
+	case "kill_all":
+		killed := t.manager.KillAll()
+		msg := fmt.Sprintf("Cancelled %d running swarm agent(s).", killed)
 		return &tools.ToolResult{ForLLM: msg, ForUser: msg}
 
 	default:

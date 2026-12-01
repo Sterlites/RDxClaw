@@ -2,13 +2,58 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
+
+const (
+	maxRegexCacheEntries = 64
+	scannerInitialBuf    = 4 * 1024
+	scannerMaxBuf        = 64 * 1024
+)
+
+var (
+	regexCacheMu sync.RWMutex
+	regexCache   = make(map[string]*regexp.Regexp, 16)
+
+	scannerBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, scannerInitialBuf)
+			return &b
+		},
+	}
+)
+
+// compileCachedRegexp compiles or returns a cached regular expression.
+// Bounded to maxRegexCacheEntries to keep RAM footprint minimal.
+func compileCachedRegexp(pattern string) (*regexp.Regexp, error) {
+	regexCacheMu.RLock()
+	re, ok := regexCache[pattern]
+	regexCacheMu.RUnlock()
+	if ok {
+		return re, nil
+	}
+
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+
+	regexCacheMu.Lock()
+	if len(regexCache) >= maxRegexCacheEntries {
+		clear(regexCache)
+	}
+	regexCache[pattern] = re
+	regexCacheMu.Unlock()
+
+	return re, nil
+}
 
 // GrepSearchTool searches for a regex pattern across files in the workspace.
 type GrepSearchTool struct {
@@ -76,17 +121,33 @@ func (t *GrepSearchTool) Execute(ctx context.Context, args map[string]interface{
 		maxResults = int(mr)
 	}
 
-	re, err := regexp.Compile(patternStr)
+	re, err := compileCachedRegexp(patternStr)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("invalid regular expression %q: %v", patternStr, err))
 	}
 
-	var results []string
+	var workspaceReal string
+	if t.restrict && t.workspace != "" {
+		if absW, err := filepath.Abs(t.workspace); err == nil {
+			workspaceReal = absW
+			if resolved, err := filepath.EvalSymlinks(absW); err == nil {
+				workspaceReal = resolved
+			}
+		}
+	}
+
+	bufPtr := scannerBufPool.Get().(*[]byte)
+	defer scannerBufPool.Put(bufPtr)
+
+	results := make([]string, 0, min(maxResults, 32))
 	matchCount := 0
 
 	err = filepath.Walk(searchPath, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil || info == nil {
 			return nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
 		}
 
 		// Skip hidden dirs, git, vendor, node_modules
@@ -98,9 +159,16 @@ func (t *GrepSearchTool) Execute(ctx context.Context, args map[string]interface{
 			return nil
 		}
 
+		// Prevent symlink escapes outside the workspace when restricted
+		if t.restrict && workspaceReal != "" && info.Mode()&os.ModeSymlink != 0 {
+			resolved, symErr := filepath.EvalSymlinks(path)
+			if symErr != nil || !isWithinWorkspace(resolved, workspaceReal) {
+				return nil
+			}
+		}
+
 		// Skip binary files by extension
-		ext := strings.ToLower(filepath.Ext(path))
-		if ext == ".exe" || ext == ".dll" || ext == ".so" || ext == ".bin" || ext == ".png" || ext == ".jpg" || ext == ".gif" || ext == ".zip" || ext == ".tar" || ext == ".gz" {
+		if isBinaryExt(path) {
 			return nil
 		}
 
@@ -108,24 +176,28 @@ func (t *GrepSearchTool) Execute(ctx context.Context, args map[string]interface{
 			return filepath.SkipAll
 		}
 
-		// Scan file line by line
-		file, err := os.Open(path) // #nosec G304
-		if err != nil {
+		// Scan file line by line using pooled buffer and zero-alloc byte matching
+		file, openErr := os.Open(path) // #nosec G304
+		if openErr != nil {
 			return nil
 		}
 		defer file.Close()
 
-		relPath, _ := filepath.Rel(t.workspace, path)
-		if relPath == "" {
-			relPath = path
-		}
-
+		var relPath string
 		scanner := bufio.NewScanner(file)
+		scanner.Buffer(*bufPtr, scannerMaxBuf)
 		lineNum := 1
 		for scanner.Scan() {
-			line := scanner.Text()
-			if re.MatchString(line) {
-				results = append(results, fmt.Sprintf("%s:%d: %s", relPath, lineNum, strings.TrimSpace(line)))
+			lineBytes := scanner.Bytes()
+			if re.Match(lineBytes) {
+				if relPath == "" {
+					if r, rErr := filepath.Rel(t.workspace, path); rErr == nil && r != "" {
+						relPath = r
+					} else {
+						relPath = path
+					}
+				}
+				results = append(results, fmt.Sprintf("%s:%d: %s", relPath, lineNum, string(bytes.TrimSpace(lineBytes))))
 				matchCount++
 				if matchCount >= maxResults {
 					break
@@ -154,6 +226,19 @@ func (t *GrepSearchTool) Execute(ctx context.Context, args map[string]interface{
 		ForLLM:  output,
 		ForUser: fmt.Sprintf("Found %d matches for pattern %q", len(results), patternStr),
 		Silent:  false,
+	}
+}
+
+func isBinaryExt(path string) bool {
+	ext := filepath.Ext(path)
+	if len(ext) == 0 {
+		return false
+	}
+	switch strings.ToLower(ext) {
+	case ".exe", ".dll", ".so", ".bin", ".png", ".jpg", ".gif", ".zip", ".tar", ".gz":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -209,6 +294,9 @@ func (t *FileSearchTool) Execute(ctx context.Context, args map[string]interface{
 		if walkErr != nil || info == nil {
 			return nil
 		}
+		if ctx != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 
 		name := info.Name()
 		if info.IsDir() {
@@ -222,8 +310,9 @@ func (t *FileSearchTool) Execute(ctx context.Context, args map[string]interface{
 			return filepath.SkipAll
 		}
 
-		matched, _ := filepath.Match(lowerPattern, strings.ToLower(name))
-		if !matched && strings.Contains(strings.ToLower(name), lowerPattern) {
+		lowerName := strings.ToLower(name)
+		matched, _ := filepath.Match(lowerPattern, lowerName)
+		if !matched && strings.Contains(lowerName, lowerPattern) {
 			matched = true
 		}
 

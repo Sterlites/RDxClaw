@@ -18,12 +18,23 @@ type SubagentTask struct {
 	Label         string `json:"label"`
 	OriginChannel string `json:"origin_channel"`
 	OriginChatID  string `json:"origin_chat_id"`
-	Status        string `json:"status"` // running, completed, failed, cancelled
+	Status        string `json:"status"` // running, completed, failed, cancelled, timed_out, interrupted, lapsed
 	Result        string `json:"result,omitempty"`
 	TokensUsed    int    `json:"tokens_used,omitempty"`
 	Created       int64  `json:"created"`
 	Finished      int64  `json:"finished,omitempty"`
+	TimeoutMS     int64  `json:"timeout_ms,omitempty"`
 	cancel        context.CancelFunc
+}
+
+// cloneTask returns a race-free shallow copy of a SubagentTask without exposing its cancel func.
+func cloneTask(t *SubagentTask) *SubagentTask {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	cp.cancel = nil
+	return &cp
 }
 
 // Manager coordinates swarm agents.
@@ -54,7 +65,7 @@ func NewManager(provider providers.LLMProvider, defaultModel, workspace string, 
 		persistence:   persistence,
 		nextID:        1,
 	}
-	
+
 	// Try to recover any existing tasks
 	if recovered, err := persistence.LoadTasks(); err == nil {
 		m.tasks = recovered
@@ -74,9 +85,23 @@ func NewManager(provider providers.LLMProvider, defaultModel, workspace string, 
 	return m
 }
 
-// save is a helper to persist tasks to disk. Must be called with mu held (or managed internally)
+// snapshotTasksLocked creates a deep-enough copy of the task map for persistence.
+// Caller must hold at least sm.mu.RLock().
+func (sm *Manager) snapshotTasksLocked() map[string]*SubagentTask {
+	snap := make(map[string]*SubagentTask, len(sm.tasks))
+	for id, t := range sm.tasks {
+		snap[id] = cloneTask(t)
+	}
+	return snap
+}
+
+// save persists a consistent snapshot of tasks to disk without holding sm.mu during I/O.
 func (sm *Manager) save() {
-	if err := sm.persistence.SaveTasks(sm.tasks); err != nil {
+	sm.mu.RLock()
+	snap := sm.snapshotTasksLocked()
+	sm.mu.RUnlock()
+
+	if err := sm.persistence.SaveTasks(snap); err != nil {
 		fmt.Printf("[ERROR] swarm: failed to save tasks: %v\n", err)
 	}
 }
@@ -88,17 +113,27 @@ func (sm *Manager) SetToolRegistry(registry *tools.ToolRegistry) {
 	sm.registry = registry
 }
 
-// Spawn starts a new subagent task asynchronously.
+// Spawn starts a new subagent task asynchronously without a per-task timeout.
 func (sm *Manager) Spawn(ctx context.Context, task, label, originChannel, originChatID string, callback tools.AsyncCallback) (string, error) {
+	return sm.SpawnWithTimeout(ctx, task, label, originChannel, originChatID, 0, callback)
+}
+
+// SpawnWithTimeout starts a new subagent task asynchronously with an optional timeout.
+// If timeout > 0, the task context automatically cancels after timeout and marks status as "timed_out".
+func (sm *Manager) SpawnWithTimeout(ctx context.Context, task, label, originChannel, originChatID string, timeout time.Duration, callback tools.AsyncCallback) (string, error) {
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
 
 	taskID := fmt.Sprintf("agent-%d", sm.nextID)
 	sm.nextID++
 
-	// Create a new context with cancel for this specific task
-	// Use the passed context as parent to ensure cleanup if caller cancels
-	taskCtx, cancel := context.WithCancel(ctx) // #nosec G118
+	// Create a task-scoped context with optional timeout.
+	var taskCtx context.Context
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		taskCtx, cancel = context.WithTimeout(ctx, timeout) // #nosec G118
+	} else {
+		taskCtx, cancel = context.WithCancel(ctx) // #nosec G118
+	}
 
 	subagentTask := &SubagentTask{
 		ID:            taskID,
@@ -108,10 +143,16 @@ func (sm *Manager) Spawn(ctx context.Context, task, label, originChannel, origin
 		OriginChatID:  originChatID,
 		Status:        "running",
 		Created:       time.Now().UnixMilli(),
+		TimeoutMS:     timeout.Milliseconds(),
 		cancel:        cancel,
 	}
 	sm.tasks[taskID] = subagentTask
-	sm.save()
+	snap := sm.snapshotTasksLocked()
+	sm.mu.Unlock()
+
+	if err := sm.persistence.SaveTasks(snap); err != nil {
+		fmt.Printf("[ERROR] swarm: failed to save tasks: %v\n", err)
+	}
 
 	// Start task in background
 	go func(tCtx context.Context) { // #nosec G118
@@ -126,6 +167,7 @@ func (sm *Manager) Spawn(ctx context.Context, task, label, originChannel, origin
 				subagentTask.Result = errMsg
 				subagentTask.Finished = time.Now().UnixMilli()
 				sm.mu.Unlock()
+				sm.save()
 
 				if callback != nil {
 					cbCtx, cbCancel := context.WithTimeout(context.Background(), 10*time.Second) // #nosec G118
@@ -151,9 +193,13 @@ func (sm *Manager) Spawn(ctx context.Context, task, label, originChannel, origin
 					ForLLM:  fmt.Sprintf("Agent failed: %v", err),
 				}
 			} else {
+				content := ""
+				if result != nil {
+					content = result.Content
+				}
 				toolResult = &tools.ToolResult{
-					ForUser: result.Content,
-					ForLLM:  fmt.Sprintf("Agent completed: %s", result.Content),
+					ForUser: content,
+					ForLLM:  fmt.Sprintf("Agent completed: %s", content),
 				}
 			}
 			// Use a shorter-lived context for the callback execution.
@@ -201,6 +247,15 @@ Your goal is to complete the assigned task independently.
 You have access to a set of tools - use them as needed.
 When finished, provide a clear summary of your work.`
 
+	// Read immutable/shared task fields and manager config under lock
+	sm.mu.RLock()
+	taskText := task.Task
+	originChannel := task.OriginChannel
+	originChatID := task.OriginChatID
+	registry := sm.registry
+	maxIter := sm.maxIterations
+	sm.mu.RUnlock()
+
 	messages := []providers.Message{
 		{
 			Role:    "system",
@@ -208,15 +263,9 @@ When finished, provide a clear summary of your work.`
 		},
 		{
 			Role:    "user",
-			Content: task.Task,
+			Content: taskText,
 		},
 	}
-
-	// Run tool loop
-	sm.mu.RLock()
-	registry := sm.registry
-	maxIter := sm.maxIterations
-	sm.mu.RUnlock()
 
 	loopResult, err = tools.RunToolLoop(ctx, tools.ToolLoopConfig{
 		Provider:      sm.provider,
@@ -227,31 +276,39 @@ When finished, provide a clear summary of your work.`
 			"max_tokens":  4096,
 			"temperature": 0.7,
 		},
-	}, messages, task.OriginChannel, task.OriginChatID)
+	}, messages, originChannel, originChatID)
 
 	sm.mu.Lock()
 	if err != nil {
-		task.Status = "failed"
-		task.Result = fmt.Sprintf("Error: %v", err)
-		if ctx.Err() != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			task.Status = "timed_out"
+			task.Result = "Task timed out"
+		} else if ctx.Err() != nil {
 			task.Status = "cancelled"
 			task.Result = "Task cancelled"
+		} else {
+			task.Status = "failed"
+			task.Result = fmt.Sprintf("Error: %v", err)
 		}
 	} else {
 		task.Status = "completed"
 		task.Result = loopResult.Content
 	}
+	announceLabel := task.Label
+	announceID := task.ID
+	announceTask := task.Task
+	announceResult := task.Result
 	sm.mu.Unlock()
 	sm.save()
 
 	// Announce to bus
 	if sm.bus != nil {
 		announceContent := fmt.Sprintf("Swarm Agent '%s' (%s) finished.\nTask: %s\n\nResult:\n%s",
-			task.Label, task.ID, task.Task, task.Result)
+			announceLabel, announceID, announceTask, announceResult)
 		sm.bus.PublishInbound(bus.InboundMessage{
 			Channel:  "system",
-			SenderID: fmt.Sprintf("swarm:%s", task.ID),
-			ChatID:   fmt.Sprintf("%s:%s", task.OriginChannel, task.OriginChatID),
+			SenderID: fmt.Sprintf("swarm:%s", announceID),
+			ChatID:   fmt.Sprintf("%s:%s", originChannel, originChatID),
 			Content:  announceContent,
 		})
 	}
@@ -263,7 +320,10 @@ func (sm *Manager) GetAgent(id string) (*SubagentTask, bool) {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 	task, ok := sm.tasks[id]
-	return task, ok
+	if !ok {
+		return nil, false
+	}
+	return cloneTask(task), true
 }
 
 func (sm *Manager) ListAgents() []*SubagentTask {
@@ -271,7 +331,7 @@ func (sm *Manager) ListAgents() []*SubagentTask {
 	defer sm.mu.RUnlock()
 	tasks := make([]*SubagentTask, 0, len(sm.tasks))
 	for _, t := range sm.tasks {
-		tasks = append(tasks, t)
+		tasks = append(tasks, cloneTask(t))
 	}
 	// Sort by creation time (newest first)
 	sort.Slice(tasks, func(i, j int) bool {
@@ -294,23 +354,67 @@ func (sm *Manager) CountRunning() int {
 
 func (sm *Manager) KillAgent(id string) error {
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
 
 	task, ok := sm.tasks[id]
 	if !ok {
+		sm.mu.Unlock()
 		return fmt.Errorf("agent not found")
 	}
 
 	if task.Status != "running" {
-		return fmt.Errorf("agent is not running (status: %s)", task.Status)
+		status := task.Status
+		sm.mu.Unlock()
+		return fmt.Errorf("agent is not running (status: %s)", status)
 	}
 
-	if task.cancel != nil {
-		task.cancel()
-	}
+	cancelFn := task.cancel
 	task.Status = "cancelled"
-	sm.save()
+	task.Result = "Task cancelled"
+	task.Finished = time.Now().UnixMilli()
+	snap := sm.snapshotTasksLocked()
+	sm.mu.Unlock()
+
+	if cancelFn != nil {
+		cancelFn()
+	}
+
+	if err := sm.persistence.SaveTasks(snap); err != nil {
+		fmt.Printf("[ERROR] swarm: failed to save tasks: %v\n", err)
+	}
 	return nil
+}
+
+// KillAll cancels all currently running subagent tasks and returns the number cancelled.
+func (sm *Manager) KillAll() int {
+	sm.mu.Lock()
+	var cancels []context.CancelFunc
+	now := time.Now().UnixMilli()
+	for _, task := range sm.tasks {
+		if task.Status == "running" {
+			task.Status = "cancelled"
+			task.Result = "Task cancelled"
+			task.Finished = now
+			if task.cancel != nil {
+				cancels = append(cancels, task.cancel)
+			}
+		}
+	}
+	count := len(cancels)
+	var snap map[string]*SubagentTask
+	if count > 0 {
+		snap = sm.snapshotTasksLocked()
+	}
+	sm.mu.Unlock()
+
+	for _, cancelFn := range cancels {
+		cancelFn()
+	}
+	if count > 0 {
+		if err := sm.persistence.SaveTasks(snap); err != nil {
+			fmt.Printf("[ERROR] swarm: failed to save tasks: %v\n", err)
+		}
+	}
+	return count
 }
 
 // DrainAndWait waits for all running subagent tasks to complete, up to the
@@ -353,8 +457,11 @@ func (sm *Manager) DrainAndWait(timeout time.Duration) int {
 					interrupted++
 				}
 			}
-			sm.save()
+			snap := sm.snapshotTasksLocked()
 			sm.mu.Unlock()
+			if err := sm.persistence.SaveTasks(snap); err != nil {
+				fmt.Printf("[ERROR] swarm: failed to save tasks: %v\n", err)
+			}
 			fmt.Printf("[swarm] Drain timeout: %d task(s) interrupted\n", interrupted)
 			return interrupted
 
@@ -379,8 +486,5 @@ func (sm *Manager) DrainAndWait(timeout time.Duration) int {
 // FlushState persists the current task state to disk.
 // Called during graceful drain to ensure no state is lost.
 func (sm *Manager) FlushState() {
-	sm.mu.RLock()
-	defer sm.mu.RUnlock()
 	sm.save()
 }
-

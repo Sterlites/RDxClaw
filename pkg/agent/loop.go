@@ -908,10 +908,13 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 		providerToolDefs := al.tools.ToProviderDefs()
 
 		// Log LLM request details
+		al.providerMu.RLock()
+		logModel := al.model
+		al.providerMu.RUnlock()
 		logger.DebugCF("agent", "LLM request",
 			map[string]interface{}{
 				"iteration":         iteration,
-				"model":             al.model,
+				"model":             logModel,
 				"messages_count":    len(messages),
 				"tools_count":       len(providerToolDefs),
 				"max_tokens":        al.maxTokens,
@@ -1406,7 +1409,7 @@ func (al *AgentLoop) truncateOversizedToolResults(messages []providers.Message) 
 		}
 		if len(messages[i].Content) > maxChars {
 			origLen := len(messages[i].Content)
-			messages[i].Content = messages[i].Content[:maxChars] +
+			messages[i].Content = truncateUTF8Bytes(messages[i].Content, maxChars) +
 				"\n...[TRUNCATED: tool result exceeded context budget]..."
 			logger.WarnCF("agent", "Truncated oversized tool result in context",
 				map[string]interface{}{
@@ -1466,14 +1469,11 @@ func (al *AgentLoop) updateToolContexts(channel, chatID string) {
 			mt.SetContext(channel, chatID)
 		}
 	}
-	if tool, ok := al.tools.Get("spawn"); ok {
-		if st, ok := tool.(tools.ContextualTool); ok {
-			st.SetContext(channel, chatID)
-		}
-	}
-	if tool, ok := al.tools.Get("subagent"); ok {
-		if st, ok := tool.(tools.ContextualTool); ok {
-			st.SetContext(channel, chatID)
+	for _, name := range []string{"spawn_agent", "spawn", "delegate_task", "subagent"} {
+		if tool, ok := al.tools.Get(name); ok {
+			if st, ok := tool.(tools.ContextualTool); ok {
+				st.SetContext(channel, chatID)
+			}
 		}
 	}
 }
@@ -1523,7 +1523,9 @@ func (al *AgentLoop) forceCompression(sessionKey string) {
 // GetStartupInfo returns information about loaded tools and skills for logging.
 func (al *AgentLoop) GetStartupInfo() map[string]interface{} {
 	info := make(map[string]interface{})
+	al.providerMu.RLock()
 	info["model"] = al.model
+	al.providerMu.RUnlock()
 
 	// Tools info
 	tools := al.tools.List()
@@ -1640,7 +1642,11 @@ func (al *AgentLoop) summarizeSession(sessionKey string) {
 
 		// Merge them
 		mergePrompt := fmt.Sprintf("Merge these two conversation summaries into one cohesive summary:\n\n1: %s\n\n2: %s", s1, s2)
-		resp, err := al.provider.Chat(ctx, []providers.Message{{Role: "user", Content: mergePrompt}}, nil, al.model, map[string]interface{}{
+		al.providerMu.RLock()
+		sumProvider := al.provider
+		sumModel := al.model
+		al.providerMu.RUnlock()
+		resp, err := sumProvider.Chat(ctx, []providers.Message{{Role: "user", Content: mergePrompt}}, nil, sumModel, map[string]interface{}{
 			"max_tokens":  1024,
 			"temperature": 0.3,
 		})

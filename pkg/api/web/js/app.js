@@ -374,7 +374,7 @@ function showToast(message, type = 'info') {
     toast.innerHTML = `
         <div class="toast-content">
             <span class="toast-icon">></span>
-            <span class="toast-msg">${message.toUpperCase()}</span>
+            <span class="toast-msg">${escapeHTML(String(message).toUpperCase())}</span>
         </div>
     `;
 
@@ -432,7 +432,7 @@ function renderStatus(data) {
   // Numerical values with extra glow
   const updateVal = (id, val) => {
     const el = document.getElementById(id);
-    if (el) el.innerHTML = `<span class="matrix-white">${val}</span>`;
+    if (el) el.innerHTML = `<span class="matrix-white">${escapeHTML(String(val))}</span>`;
   };
 
   const formatDuration = (ms) => {
@@ -531,19 +531,21 @@ function addActivityItem(ev, prepend = true) {
   if (empty) empty.remove();
 
   const item = document.createElement('div');
-  const statusClass = `event-${(ev.type || 'info').toLowerCase()}`;
+  const safeType = String(ev.type || 'info').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const safeSourceClass = String(ev.source || 'system').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  const statusClass = `event-${safeType}`;
   item.className = `activity-item ${statusClass}`;
   
   const time = new Date(ev.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   
   item.innerHTML = `
-    <div class="activity-icon icon-${(ev.source || 'system').toLowerCase()}">//</div>
+    <div class="activity-icon icon-${safeSourceClass}">//</div>
     <div class="activity-content">
       <div class="activity-meta">
-        <span class="activity-source">[ ${ev.source || 'SYSTEM'} ]</span>
-        <span class="activity-time">${time}</span>
+        <span class="activity-source">[ ${escapeHTML(String(ev.source || 'SYSTEM'))} ]</span>
+        <span class="activity-time">${escapeHTML(time)}</span>
       </div>
-      <div class="activity-msg">${escapeHTML(ev.message || '')}</div>
+      <div class="activity-msg">${escapeHTML(String(ev.message || ''))}</div>
     </div>
   `;
 
@@ -615,19 +617,30 @@ async function loadAgents() {
     const isRunning = status === 'RUNNING' || status === 'ACTIVE';
     
     const isPrimary = agent.is_primary || agent.IsPrimary || false;
-    const actionBtn = isPrimary ? `<button class="primary disabled" disabled>CORE</button>` : `<button class="danger" onclick="killAgent('${id}')">TERMINATE</button>`;
     
     tr.innerHTML = `
-      <td><span class="agent-id">${displayId}</span></td>
-      <td><span class="${isRunning ? 'typing' : ''}">${task}</span></td>
+      <td><span class="agent-id">${escapeHTML(displayId)}</span></td>
+      <td><span class="${isRunning ? 'typing' : ''}">${escapeHTML(String(task))}</span></td>
       <td>
         <div style="font-size: 0.7rem; color: var(--matrix-dim); margin-bottom: 4px;">
-          ${renderLoadingBar(isRunning ? 100 : 0)} ${status}
+          ${renderLoadingBar(isRunning ? 100 : 0)} ${escapeHTML(String(status))}
         </div>
       </td>
       <td>${Math.round((Date.now() - created)/60000)} MINS</td>
-      <td>${actionBtn}</td>
+      <td class="agent-action-cell"></td>
     `;
+    const actionCell = tr.querySelector('.agent-action-cell');
+    const btn = document.createElement('button');
+    if (isPrimary) {
+      btn.className = 'primary disabled';
+      btn.disabled = true;
+      btn.textContent = 'CORE';
+    } else {
+      btn.className = 'danger';
+      btn.textContent = 'TERMINATE';
+      btn.addEventListener('click', () => killAgent(id));
+    }
+    actionCell.appendChild(btn);
     tbody.appendChild(tr);
   });
 }
@@ -658,11 +671,15 @@ async function loadSkills() {
     const caps = skill.capabilities || skill.Capabilities || 'None';
 
     tr.innerHTML = `
-      <td><strong>${name}</strong><div class="skill-desc">${desc}</div></td>
-      <td><span class="badge badge-info">${source}</span></td>
-      <td>${caps}</td>
-      <td><button onclick="executeSkill('${name}')">Run Test</button></td>
+      <td><strong>${escapeHTML(String(name))}</strong><div class="skill-desc">${escapeHTML(String(desc))}</div></td>
+      <td><span class="badge badge-info">${escapeHTML(String(source))}</span></td>
+      <td>${escapeHTML(String(caps))}</td>
+      <td class="skill-action-cell"></td>
     `;
+    const skillBtn = document.createElement('button');
+    skillBtn.textContent = 'Run Test';
+    skillBtn.addEventListener('click', () => executeSkill(name));
+    tr.querySelector('.skill-action-cell').appendChild(skillBtn);
     tbody.appendChild(tr);
   });
 }
@@ -773,7 +790,7 @@ async function loadFiles() {
         itemEl.innerHTML = `
           <span class="folder-toggle">${item.open ? '▼' : '▶'}</span>
           <span class="folder-icon">📁</span>
-          <span class="folder-name">${item.name}</span>
+          <span class="folder-name">${escapeHTML(String(item.name))}</span>
         `;
         
         const childrenContainer = document.createElement('div');
@@ -794,7 +811,7 @@ async function loadFiles() {
       } else {
         itemEl.innerHTML = `
           <span class="file-icon">📄</span>
-          <span class="file-name">${item.name}</span>
+          <span class="file-name">${escapeHTML(String(item.name))}</span>
         `;
         if (item.path === activePath) itemEl.classList.add('active');
         itemEl.dataset.path = item.path;
@@ -975,9 +992,9 @@ function renderChat() {
         div.innerHTML = `
           <div class="msg-meta">
             <span class="msg-role">${isAgent ? '[ AGENT_UPLINK ]' : '[ COMMANDER ]'}</span>
-            <span class="msg-time">${time}${msg.telemetry ? ` // LATENCY: ${msg.telemetry}ms` : ''}</span>
+            <span class="msg-time">${escapeHTML(time)}${msg.telemetry ? ` // LATENCY: ${escapeHTML(String(msg.telemetry))}ms` : ''}</span>
           </div>
-          <div class="msg-bubble ${isLast && isAgent ? 'typing' : ''}">${msg.content}</div>
+          <div class="msg-bubble ${isLast && isAgent ? 'typing' : ''}">${escapeHTML(String(msg.content || ''))}</div>
         `;
         container.appendChild(div);
     });
@@ -1122,15 +1139,25 @@ async function loadSessions() {
     const statusClass = sess.status === 'interrupted' ? 'interrupted' : (sess.status === 'active' ? 'active' : 'completed');
     
     tr.innerHTML = `
-      <td><span class="agent-id">[ ${sess.key} ]</span></td>
-      <td>${sess.turn_count} TURNS</td>
-      <td>${new Date(sess.last_update).toLocaleString()}</td>
-      <td><span class="status-tag ${statusClass}">${sess.status.toUpperCase()}</span></td>
-      <td>
-        ${sess.status === 'interrupted' ? `<button class="btn-matrix btn-small" onclick="resumeSession('${sess.key}')">RESUME</button>` : ''}
-        <button class="btn-matrix btn-small" onclick="viewSessionLogs('${sess.key}')">LOGS</button>
-      </td>
+      <td><span class="agent-id">[ ${escapeHTML(String(sess.key))} ]</span></td>
+      <td>${escapeHTML(String(sess.turn_count))} TURNS</td>
+      <td>${escapeHTML(new Date(sess.last_update).toLocaleString())}</td>
+      <td><span class="status-tag ${statusClass}">${escapeHTML(String(sess.status || '').toUpperCase())}</span></td>
+      <td class="session-action-cell"></td>
     `;
+    const sessCell = tr.querySelector('.session-action-cell');
+    if (sess.status === 'interrupted') {
+      const resumeBtn = document.createElement('button');
+      resumeBtn.className = 'btn-matrix btn-small';
+      resumeBtn.textContent = 'RESUME';
+      resumeBtn.addEventListener('click', () => resumeSession(sess.key));
+      sessCell.appendChild(resumeBtn);
+    }
+    const logsBtn = document.createElement('button');
+    logsBtn.className = 'btn-matrix btn-small';
+    logsBtn.textContent = 'LOGS';
+    logsBtn.addEventListener('click', () => viewSessionLogs(sess.key));
+    sessCell.appendChild(logsBtn);
     tbody.appendChild(tr);
   });
 }
@@ -1161,9 +1188,9 @@ async function checkRecovery() {
     const info = document.getElementById('recoveryInfo');
     
     info.innerHTML = `
-      <div class="recovery-meta"><span>MISSION_KEY:</span><span>${interrupted.key}</span></div>
-      <div class="recovery-meta"><span>LAST_TURN:</span><span>${interrupted.turn_count}</span></div>
-      <div class="recovery-meta"><span>TIME_STAMP:</span><span>${new Date(interrupted.last_update).toLocaleTimeString()}</span></div>
+      <div class="recovery-meta"><span>MISSION_KEY:</span><span>${escapeHTML(String(interrupted.key))}</span></div>
+      <div class="recovery-meta"><span>LAST_TURN:</span><span>${escapeHTML(String(interrupted.turn_count))}</span></div>
+      <div class="recovery-meta"><span>TIME_STAMP:</span><span>${escapeHTML(new Date(interrupted.last_update).toLocaleTimeString())}</span></div>
     `;
     
     document.getElementById('resumeSessionBtn').onclick = () => resumeSession(interrupted.key);
@@ -1186,7 +1213,7 @@ document.getElementById('chatInput').addEventListener('keypress', function (e) {
 });
 
 function escapeHTML(str) {
-  return str.replace(/[&<>'"]/g, 
+  return String(str).replace(/[&<>'"]/g, 
     tag => ({
       '&': '&amp;',
       '<': '&lt;',

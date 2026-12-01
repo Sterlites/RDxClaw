@@ -6,9 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strings"
 	"sync"
 )
 
@@ -75,7 +73,7 @@ func (idx *Index) AddDocument(doc Document) error {
 		idx.SumDocLen += docLen
 		idx.DocCount++
 
-		termFreqs := make(map[string]int)
+		termFreqs := make(map[string]int, docLen/2+1)
 		for _, token := range tokens {
 			termFreqs[token]++
 		}
@@ -97,13 +95,23 @@ func (idx *Index) Search(query string, limit int) ([]SearchResult, error) {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
-	if idx.DocCount == 0 {
+	if idx.DocCount == 0 || limit <= 0 {
 		return []SearchResult{}, nil
 	}
 
 	queryTokens := tokenize(query)
-	scores := make(map[string]float64)
+	if len(queryTokens) == 0 {
+		return []SearchResult{}, nil
+	}
+
+	scores := make(map[string]float64, 32)
 	avgDocLen := float64(idx.SumDocLen) / float64(idx.DocCount)
+	if avgDocLen == 0 {
+		avgDocLen = 1
+	}
+	invAvgDocLen := b / avgDocLen
+	oneMinusB := 1.0 - b
+	k1Plus1 := k1 + 1.0
 
 	for _, term := range queryTokens {
 		// Get postings list for term
@@ -125,30 +133,43 @@ func (idx *Index) Search(query string, limit int) ([]SearchResult, error) {
 			docLen := float64(idx.DocLengths[chunkID])
 
 			// BM25 Score formula
-			numerator := tf * (k1 + 1)
-			denominator := tf + k1*(1-b+b*(docLen/avgDocLen))
+			numerator := tf * k1Plus1
+			denominator := tf + k1*(oneMinusB+docLen*invAvgDocLen)
 			scores[chunkID] += idf * (numerator / denominator)
 		}
 	}
 
-	// Sort results
-	var results []SearchResult
-	for chunkID, score := range scores {
-		chunk := idx.Docs[chunkID]
-		results = append(results, SearchResult{
-			Chunk:      chunk,
-			Score:      score,
-			DocumentID: chunk.DocumentID,
-			Source:     fmt.Sprintf("chunk:%s", chunkID),
-		})
+	if len(scores) == 0 {
+		return []SearchResult{}, nil
 	}
 
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].Score > results[j].Score // Descending
+	// Score and sort lightweight candidates first, then hydrate only top-limit results.
+	type scoredChunk struct {
+		chunkID string
+		score   float64
+	}
+	candidates := make([]scoredChunk, 0, len(scores))
+	for chunkID, score := range scores {
+		candidates = append(candidates, scoredChunk{chunkID: chunkID, score: score})
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		return candidates[i].score > candidates[j].score // Descending
 	})
 
-	if len(results) > limit {
-		results = results[:limit]
+	if len(candidates) > limit {
+		candidates = candidates[:limit]
+	}
+
+	results := make([]SearchResult, len(candidates))
+	for i, c := range candidates {
+		chunk := idx.Docs[c.chunkID]
+		results[i] = SearchResult{
+			Chunk:      chunk,
+			Score:      c.score,
+			DocumentID: chunk.DocumentID,
+			Source:     "chunk:" + c.chunkID,
+		}
 	}
 
 	return results, nil
@@ -199,11 +220,87 @@ func LoadIndex(name, dir string) (*Index, error) {
 
 // --- Helpers ---
 
-var tokenRegexp = regexp.MustCompile(`[a-zA-Z0-9]+`)
+type tokenSpan struct {
+	start int
+	end   int
+}
 
+type tokenScratch struct {
+	buf   []byte
+	spans []tokenSpan
+}
+
+var tokenScratchPool = sync.Pool{
+	New: func() any {
+		return &tokenScratch{
+			buf:   make([]byte, 0, 256),
+			spans: make([]tokenSpan, 0, 64),
+		}
+	},
+}
+
+// tokenize performs a zero-regex single-pass ASCII alphanumeric tokenization
+// with lowercasing, packing all token bytes into a single backing string to
+// minimize heap allocations.
 func tokenize(text string) []string {
-	matches := tokenRegexp.FindAllString(strings.ToLower(text), -1)
-	return matches
+	if len(text) == 0 {
+		return nil
+	}
+
+	sc := tokenScratchPool.Get().(*tokenScratch)
+	buf := sc.buf[:0]
+	spans := sc.spans[:0]
+
+	inToken := false
+	tokStart := 0
+
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		isLower := c >= 'a' && c <= 'z'
+		isUpper := c >= 'A' && c <= 'Z'
+		isDigit := c >= '0' && c <= '9'
+
+		if isLower || isUpper || isDigit {
+			if !inToken {
+				tokStart = len(buf)
+				inToken = true
+			}
+			if isUpper {
+				c += 'a' - 'A'
+			}
+			buf = append(buf, c)
+		} else if inToken {
+			spans = append(spans, tokenSpan{start: tokStart, end: len(buf)})
+			inToken = false
+		}
+	}
+	if inToken {
+		spans = append(spans, tokenSpan{start: tokStart, end: len(buf)})
+	}
+
+	var tokens []string
+	if len(spans) > 0 {
+		packed := string(buf)
+		tokens = make([]string, len(spans))
+		for i, sp := range spans {
+			tokens[i] = packed[sp.start:sp.end]
+		}
+	}
+
+	// Retain reasonably sized buffers in the pool to keep memory footprint <10MB.
+	if cap(buf) <= 64*1024 {
+		sc.buf = buf[:0]
+	} else {
+		sc.buf = make([]byte, 0, 256)
+	}
+	if cap(spans) <= 4096 {
+		sc.spans = spans[:0]
+	} else {
+		sc.spans = make([]tokenSpan, 0, 64)
+	}
+	tokenScratchPool.Put(sc)
+
+	return tokens
 }
 
 func chunkText(text string, size, overlap int) []string {
