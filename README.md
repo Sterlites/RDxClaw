@@ -1,214 +1,241 @@
 <div align="center">
-  <img src="assets/logo.png" alt="RDxClaw" width="512">
+  <img src="assets/logo.png" alt="RDxClaw Logo" width="420">
 
-  <h1>RDxClaw: Autonomous Business Intelligence at the Edge</h1>
-
-<h3>Industrial-Grade AI Agents · Corporate Memory · Enterprise API · Swarm Orchestration</h3>
+  <h1>RDxClaw</h1>
+  <p><strong>Your Lightweight, Private AI Worker — From a $10 Raspberry Pi to Cloud Servers</strong></p>
 
   <p>
-    <img src="https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go">
-    <img src="https://img.shields.io/badge/Standard-Skill_App-6366f1" alt="Skill App">
-    <img src="https://img.shields.io/badge/Security-Workspace_Sandbox-10b981" alt="Security">
-    <br>
-    <a href="https://sterlites.com"><img src="https://img.shields.io/badge/Website-Sterlites.com-blue?style=flat&logo=google-chrome&logoColor=white" alt="Website"></a>
+    <img src="https://img.shields.io/badge/Go-1.25+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.25+">
+    <img src="https://img.shields.io/badge/RAM-%3C10MB-10b981?style=flat" alt="Less than 10MB RAM">
+    <img src="https://img.shields.io/badge/Startup-%3C1s-f59e0b?style=flat" alt="Under 1s Startup">
+    <img src="https://img.shields.io/badge/Security-Workspace_Sandbox-6366f1?style=flat" alt="Workspace Sandbox">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat" alt="MIT License"></a>
+    <a href="https://sterlites.com"><img src="https://img.shields.io/badge/Website-Sterlites.com-0ea5e9?style=flat&logo=google-chrome&logoColor=white" alt="Sterlites Website"></a>
+  </p>
+
+  <p>
+    <a href="#what-is-rdxclaw">What Is RDxClaw?</a> •
+    <a href="#5-minute-quick-start">Quick Start</a> •
+    <a href="#mission-control-dashboard">Mission Control</a> •
+    <a href="#core-capabilities">Capabilities</a> •
+    <a href="#cli-and-api-reference">CLI &amp; API</a> •
+    <a href="#troubleshooting-faq">FAQ</a>
   </p>
 </div>
 
 ---
 
-**RDxClaw** is a high-performance **Agentic AI Framework** engineered to deliver tangible business ROI through autonomous execution. By combining industrial-grade efficiency with enterprise-ready features, RDxClaw bridges the gap between LLM intelligence and real-world business automation—deployable anywhere from cloud servers to $10 industrial edge controllers.
+## What Is RDxClaw?
 
+If you have ever used ChatGPT or Claude, you know a chatbot can **answer questions** — but it cannot actually **do the work** on your computer or server.
 
-⚡️ **Industrial-Grade Efficiency**: Runs with <10MB RAM and 1s boot times, enabling mass-scale deployment of private, autonomous workers at 1/100th the cost of traditional AI stacks.
+**RDxClaw** is an **autonomous AI agent framework** written in Go. Instead of just chatting, RDxClaw gives an AI model safe, controlled hands to complete real tasks for you:
 
-> [!IMPORTANT]
-> **RDxClaw is a Business-First Framework.** While it is exceptionally efficient ($10 hardware ready), its primary mission is creating **Real-World Value** through automated decision-making and execution.
+- **Read, search, and edit files** inside a strictly sandboxed workspace folder.
+- **Remember your private documents** using a built-in local search engine (no external vector database or cloud upload needed).
+- **Delegate complex work to a team of background sub-agents** (a "Swarm") with built-in timeouts and cancellation controls.
+- **Connect to your favorite apps** — chat with your agent from the terminal, the built-in **Mission Control** web dashboard, Telegram, Discord, Slack, WhatsApp, LINE, or any app via an OpenAI-compatible REST API.
 
----
+Because RDxClaw compiles into a **single Go binary** using **<10MB of RAM** and starting in **under 1 second**, it runs comfortably on a $10 single-board computer, an everyday laptop, or a production cloud server.
 
-## 🚀 The "Big 4" Strategic Initiatives
-
-RDxClaw is built on four core pillars designed for immediate business impact:
-
-### 1. 💎 Skill App Standard
-The economy of intelligence. Installable, monetizable, and portable intelligence packages.
-- **Install in seconds**: `rdxclaw skills install https://example.com/skill.zip`
-- **Discover capabilities**: `rdxclaw skills list-builtin`
-- **Business Impact**: Standardizes how AI performs specific tasks like "Social Media Manager" or "Supply Chain Optimizer."
-
-### 2. 🌐 Headless API & Webhooks
-Integrate AI agents into your existing enterprise stack with OpenAI-compatible endpoints.
-- **Start the Engine**: `rdxclaw server --port 8080 --api-key YOUR_SECRET`
-- **Trigger Anywhere**: Connect to Zapier, Shopify, or custom ERPs via standard REST calls.
-- **Business Impact**: Turns RDxClaw into a background microservice that powers your entire automation pipeline. Visualize it all through [Mission Control](#-mission-control-visual-dashboard).
-
-### 3. 🧠 Corporate Memory (RAG)
-Privacy-first local intelligence using a zero-dependency BM25 search engine.
-- **Ingest Data**: The agent can automatically index documents using the `knowledge` tool with `action: "ingest"`.
-- **Private Recall**: Use `rdxclaw agent -m "Based on our Q3 report, what is the ROI?"` to trigger semantic retrieval.
-- **Business Impact**: Keeps proprietary data local and private while providing agents with full company context.
-
-### 4. 🐝 Swarm Management
-Coordinating teams of agents for complex, interdependent workflows.
-- **Monitor Swarms**: `rdxclaw swarm list` to track all active background agents.
-- **Autonomous Delegation**: Agents use the `spawn` tool to trigger sub-agents for specialized long-running tasks.
-- **Business Impact**: Scale from a single assistant to an entire autonomous department. Manage them via [Mission Control](#-mission-control-visual-dashboard).
+### Who Is RDxClaw For?
+- **Newcomers & Solo Builders:** Launch a private AI assistant with a visual web dashboard in under 5 minutes — no Python virtual environments or heavy Docker stacks required.
+- **Developers & DevOps Teams:** Automate codebase searches, multi-file edits, scheduled cron tasks, and CI/CD webhooks with Prometheus `/metrics` and `/healthz` probes out of the box.
+- **Businesses & Edge Operators:** Deploy private, multi-provider AI workers with automatic quota failover and local document retrieval (BM25 RAG) so sensitive files never leave your machine.
 
 ---
 
-## 🎮 Mission Control (Visual Dashboard)
+## 5-Minute Quick Start
 
-RDxClaw includes a high-performance, matrix-themed **Mission Control** dashboard. It provides real-time visibility into your agent swarms, system performance, and workspace memory — all streamed live via Server-Sent Events (SSE).
+### Prerequisites
+1. **Go 1.25+** — [Download Go](https://go.dev/dl/) (verify with `go version`).
+2. **An AI Provider API Key** — from [OpenAI](https://platform.openai.com/api-keys), [Anthropic](https://console.anthropic.com/), [Google Gemini](https://aistudio.google.com/apikey), [Groq](https://console.groq.com/), [OpenRouter](https://openrouter.ai/keys), **or run 100% free & offline with [Ollama](https://ollama.com/)**.
 
-### Key Features
-- **📊 Real-time Dashboard**: Live uptime, active agents, memory, goroutines, heap objects, threads, and model status — all pushed via SSE with zero polling.
-- **🐝 Swarm Management**: View, monitor, and terminate background sub-agents. The primary kernel process is always visible and protected.
-- **🛠️ Skills Library**: Browse installed capabilities, view descriptions, and execute test payloads directly from the UI.
-- **📟 Integrated Terminal**: Full streaming chat console that pipes directly into the agent loop. Supports intermediate thoughts, multi-turn context, and latency tracking per response.
-- **🧠 Memory Explorer**: Hierarchical file tree with expand/collapse navigation. Read and live-edit workspace documents with syntax highlighting (Go, Markdown).
-- **📋 Mission Logs**: Session persistence layer — view all recorded missions, turn counts, timestamps, and statuses. Resume interrupted sessions with one click.
-- **⚡ Latency Telemetry**: Three-panel breakdown (Last Response, Session Average, Global Average) covering Startup, Context Build, LLM Inference, Tool Execution, and Response Prep — with a live pulse chart.
-- **🎨 Command Palette**: `Ctrl+Space` launches a VS Code-style command palette for instant navigation, theme switching, file search, and bulk agent control.
-- **💬 Global Terminal Drawer**: A persistent, slide-up chat drawer accessible from any tab — never lose your agent conversation while navigating.
-- **🛡️ Failsafe Recovery**: Automatic detection of interrupted sessions on boot with a one-click resume overlay. No data is lost during process crashes or network failures.
-- **🎭 Theme Engine**: Three built-in themes — **Matrix** (default green-on-black), **Zion** (high-contrast blue/white), and **Neuromancer** (magenta/indigo retrowave). Persisted via `localStorage`.
-- **🔒 XSS Hardened**: All user-facing content (activity feed, chat messages, event payloads) is escaped before DOM injection.
+### Step 1: Download & Build
+```bash
+git clone https://github.com/Sterlites/RDxClaw.git
+cd RDxClaw
+make build
+```
+This compiles the `rdxclaw` binary into `./build/rdxclaw`.
 
----
-
-## 🛠️ Mission Control Setup & Access
-
-### 1. Configuration (Required)
-Before starting the server, you must set an API key. This acts as the master password for your Mission Control dashboard to protect your local files and agents.
-Copy the example environment file:
+### Step 2: Configure Your Keys
+Copy the included example environment file:
 ```bash
 cp .env.example .env
 ```
-Open `.env` and set `RDXCLAW_SERVER_API_KEY="your_secure_password"`.
+Open `.env` in any text editor and fill in three things:
+```env
+# 1. Choose a password to protect your Mission Control dashboard & API
+RDXCLAW_SERVER_API_KEY="pick-a-strong-password-here"
 
-### 2. Start the Server
-Run the following command to start the backend engine and host the dashboard:
+# 2. Pick your AI provider and model (openai, anthropic, gemini, groq, openrouter, vllm, ollama)
+RDXCLAW_PROVIDER="openai"
+RDXCLAW_MODEL="gpt-4o"
 
-```bash
-rdxclaw server --port 8080
+# 3. Uncomment and paste the API key for your chosen provider
+RDXCLAW_OPENAI_API_KEY="sk-your-key-here"
 ```
-
 > [!TIP]
-> You can also configure the environment via terminal variables instead of `.env`:
-> `export RDXCLAW_PORT=8080`
-> `export RDXCLAW_SERVER_API_KEY=your_secure_password`
-> `export RDXCLAW_PROVIDER=anthropic|google|openai|nvidia`
-> `export RDXCLAW_API_KEY=YOUR_AI_API_KEY`
-> `export RDXCLAW_MODEL=your-preferred-model`
+> Prefer an interactive setup wizard? Run `./build/rdxclaw onboard` to generate `~/.rdxclaw/config.json` and initialize your workspace automatically.
 
-### 3. Access the Dashboard
-Open your favorite browser and navigate to:
-**`http://localhost:8080`**
+### Step 3: Pick How You Want to Run RDxClaw
 
-### 4. Establish Uplink
-Upon first access, Mission Control will show an **ACCESS_RESTRICTED** popup. Enter the exact same password you set for `RDXCLAW_SERVER_API_KEY` in Step 1. Your browser will save this key and securely authenticate you for all future requests.
-
-### 5. GitHub Users: Running from Source
-If you are developing or running from the repository:
-1. Ensure you have **Go 1.21+** installed.
-2. Clone the repo: `git clone https://github.com/Sterlites/RDxClaw.git`
-3. Configure `.env` as shown in Step 1.
-4. Build the binary: `make build`
-5. Run the server: `./build/rdxclaw server --port 8080`
-
----
-
-## ✨ Enterprise-Grade Features
-
-*   🪶 **Industrial Efficiency**: <10MB RAM footprint for high-density deployments.
-*   ⚡️ **Lightning Fast**: 1-second startup for instant-on automation.
-*   🧠 **3-Tier Prompt Caching**: Layered prompt architecture (Stable Identity → Workspace Context → Volatile Memory & Time) preserving an immutable prefix for up to 90% prompt/KV-cache reuse and sub-second TTFT.
-*   🛡️ **Turn-Atomic Session Compaction**: 2-pass context compactor with semantic tool output truncation that never breaks tool-call/result pairs, permanently eliminating context corruption and 400 Bad Request API errors.
-*   ⚡️ **Concurrent Tool Execution**: Read-only tools (`read_file`, `list_dir`, `web_search`, `web_fetch`, `grep_search`, `file_search`) execute concurrently via high-performance Go goroutine pools, slashing round-trip latency by up to 70%.
-*   ✍️ **Resilient Multi-Tier Code Editing**: Whitespace-tolerant, CRLF/LF normalized matching with line-trimmed block replacement, ensuring reliable automated code edits across Windows, macOS, and Linux.
-*   🔎 **Deep Codebase Search**: Native `grep_search` (regex line scanning) and `file_search` (fuzzy glob path finding) without bloating the context window with full files.
-*   🎓 **Autonomous Skill Synthesis**: Built-in `learn_skill` capability allowing the agent to self-improve by crystallizing procedural solutions into portable, reusable `SKILL.md` packages.
-*   🔒 **Sandboxed Execution**: Strict workspace restrictions for secure tool use.
-*   ♾️ **Quota Resilience**: Auto-Provider Fallbacks seamlessly catch rate limits/quota exhaustion and instantly swap API keys mid-task without context loss.
-*   🛡️ **Session Failsafe**: Per-turn state checkpointing with automatic crash recovery. Resume any interrupted mission without data loss.
-*   🔄 **Zero-Downtime Upgrades**: Graceful binary handoff (SIGUSR2) ensures active LLM calls (up to 35 min) and swarm tasks complete safely during CI/CD deployments.
-*   🔥 **Live Hot-Reload**: Edit skills, memory, and config files on the fly. `fsnotify` live-reloads context without restarting the agent process.
-*   📡 **Real-time SSE Uplink**: Server-Sent Events push live telemetry, activity events, and system status to Mission Control with zero polling overhead.
-*   🌍 **Universal Portability**: Single binary for x86, ARM, and RISC-V. One command to Go!
-
-<p align="center">
-  <img src="assets/compare.jpg" alt="RDxClaw Performance Comparison Infographic" width="800">
-</p>
-
-| Feature                       | RDxClaw (Industrial)                      | Traditional Frameworks (Heavy)            |
-| ----------------------------- | ----------------------------------------- | ----------------------------------------- |
-| **Language**                  | **Go** (High Concurrency)                 | Python/JS (High Overhead)                 |
-| **RAM**                       | **< 10MB**                                | >1GB                                      |
-| **Startup**                   | **< 1s**                                  | >30s                                      |
-| **Deployment Cost**           | **$10+ Hardware**                         | $600+ Server/Mac                          |
-
----
-
-## 🦾 Capabilities in Action
-
-<div align="center">
-
-| 🧩 Full-Stack Engineer | 🗂️ Knowledge Memory | 🔎 Market Research |
-| :---: | :---: | :---: |
-| <img src="assets/rdxclaw_code.png" width="260" alt="Full-Stack Engineer Visualization"> | <img src="assets/rdxclaw_memory.png" width="260" alt="Knowledge Memory Visualization"> | <img src="assets/rdxclaw_search.png" width="260" alt="Market Research Visualization"> |
-| <sub>Code • Deploy • Scale</sub> | <sub>RAG • Context • Learn</sub> | <sub>Search • Filter • Summarize</sub> |
-
-</div>
-
-### Innovative Edge Deployment
-RDxClaw enables AI where it couldn't exist before:
-- **Home Automation**: Privacy-first smart home controllers.
-- **Industrial Monitoring**: Predictive maintenance on cheap SBCs.
-- **Remote KVM**: AI-driven server maintenance in isolated racks.
-
----
-
-## 📦 Installation & Setup
-
-### Quick Start (Binary)
-Download the latest release for your platform and run:
+#### Option A — Open Mission Control (Recommended for Beginners)
+Start the web dashboard and API server:
 ```bash
-./rdxclaw onboard
-./rdxclaw agent -m "Analyze our latest business report"
+./build/rdxclaw server --port 8080
+```
+1. Open your browser to **`http://localhost:8080`**.
+2. When prompted with **ACCESS_RESTRICTED**, enter the exact `RDXCLAW_SERVER_API_KEY` password you set in Step 2.
+3. Click **// TERMINAL** (or the bottom-right chat button) and give your agent its first task!
+
+#### Option B — Chat Directly in Your Terminal
+Run a single one-off command:
+```bash
+./build/rdxclaw agent -m "List the files in my workspace and summarize what is here."
+```
+Or start an interactive terminal session:
+```bash
+./build/rdxclaw agent
 ```
 
-### Advanced Deployment (Docker)
+#### Option C — Run with Docker
 ```bash
 docker compose --profile gateway up -d
 ```
 
-### 🚢 Continuous Deployment (VPS)
-For teams requiring automated deployments to production environments:
-1.  **Configure GitHub Secrets**: Set up `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KEY` in your repository settings.
-2.  **Define Environment Variables**: Ensure `RDXCLAW_PROVIDER`, `RDXCLAW_API_KEY`, and `RDXCLAW_MODEL` are added as secrets to inject into the deployment environment.
-3.  **Automated Service Management**: The CI/CD pipeline (`.github/workflows/deploy-vps.yml`) intelligently detects your host environment, automatically managing `systemd` service files with root/sudo access or gracefully falling back to `nohup` for background execution.
+---
+
+## Core Capabilities
+
+RDxClaw is organized around four practical building blocks:
+
+### 1. Skill Apps (Reusable Playbooks)
+Skills are lightweight Markdown packages (`SKILL.md`) that teach your agent step-by-step procedures (e.g., summarizing reports, managing GitHub PRs, or controlling edge hardware).
+- Browse built-in skills: `./build/rdxclaw skills list-builtin`
+- Install a community skill: `./build/rdxclaw skills install https://example.com/skill.zip`
+- Self-learning: The agent can save new workflows it discovers via the built-in `learn_skill` tool.
+
+### 2. Private Corporate Memory (Local BM25 RAG)
+Give your agent instant search across your company docs, notes, and PDFs without paying for an external vector database.
+- Uses a zero-dependency, high-speed **BM25 search engine** stored locally in your workspace.
+- Ask the agent to index a document using the `knowledge` tool (`action: "ingest"`), then query it naturally in chat.
+
+### 3. Swarm Orchestration (Background Sub-Agents)
+For big or slow tasks, your primary agent can spin up autonomous background workers while you keep chatting.
+- **Tools:** `spawn_agent` (async with optional `timeout_seconds`), `delegate_task` (sync), and `swarm` (`list`, `status`, `kill`, `kill_all`).
+- **CLI:** Run `./build/rdxclaw swarm list` to inspect running agents or manage them visually in Mission Control.
+
+### 4. Headless API & Webhooks
+Turn RDxClaw into a background automation microservice for Zapier, Make, Shopify, Slack, or internal apps.
+- Drop-in OpenAI-compatible `POST /v1/chat/completions` (streaming & non-streaming).
+- Catch-all webhook ingestion at `POST /v1/webhooks/{path}`.
+- Production observability via `GET /healthz` and Prometheus `GET /metrics`.
+
+<div align="center">
+
+| Full-Stack Engineering | Private Knowledge Memory | Autonomous Research |
+| :---: | :---: | :---: |
+| <img src="assets/rdxclaw_code.png" width="260" alt="Full-Stack Engineering"> | <img src="assets/rdxclaw_memory.png" width="260" alt="Private Knowledge Memory"> | <img src="assets/rdxclaw_search.png" width="260" alt="Autonomous Research"> |
+| <sub>Search • Edit • Verify</sub> | <sub>Local BM25 • Zero Cloud Lock-In</sub> | <sub>Fetch • Filter • Summarize</sub> |
+
+</div>
 
 ---
 
-## ⚙️ Configuration & Architecture
+## Mission Control Dashboard
 
-RDxClaw organizes intelligence into a structured workspace:
-- `sessions/`: Contextual history and audit trails.
-- `memory/`: Long-term RAG knowledge base.
-- `skills/`: Installed capabilities and specialized agents.
+Mission Control is RDxClaw's built-in web interface served directly from the single Go binary — no separate frontend build step required. Everything updates in real time over **Server-Sent Events (SSE)** with zero polling.
+
+| Section | What You Can Do There |
+| :--- | :--- |
+| **// DASHBOARD** | Monitor live uptime, active agents, RAM usage, goroutines, heap objects, workspace size, and 3-panel latency telemetry (Last / Session / Global). |
+| **// SWARM_MGMT** | Watch background sub-agents run in real time and terminate stuck tasks with one click. |
+| **// SKILLS_LIB** | Browse installed skills and run quick test payloads directly from the browser. |
+| **// TERMINAL** | Full streaming chat console with live intermediate reasoning steps and per-response latency. |
+| **// MEMORY_DOCS** | Browse, syntax-highlight (Go & Markdown), and live-edit your workspace memory files. |
+| **// MISSION_LOGS** | View saved sessions, turn counts, and resume interrupted missions with one click. |
+
+**Power-User Shortcuts:**
+- Press **`Ctrl + Space`** (or **`Cmd + Space`**) to open the **Command Palette** for instant navigation, file search, bulk agent termination, and theme switching (**Matrix**, **Zion**, **Neuromancer**).
+- Click the **bottom-right chat icon** to open the **Global Terminal Drawer** from any tab.
+
+---
+
+## Why Go? Efficiency & Architecture
+
+Traditional Python/Node.js agent frameworks often require >1GB of RAM and 30+ seconds to boot. RDxClaw is engineered in pure Go for instant startup and minimal memory overhead:
 
 <p align="center">
-  <img src="assets/arch.jpg" alt="RDxClaw Industrial System Architecture" width="800">
+  <img src="assets/compare.jpg" alt="RDxClaw vs Traditional Frameworks Comparison" width="760">
 </p>
+
+| Metric | RDxClaw (Go) | Traditional Agent Stacks (Python / JS) |
+| :--- | :--- | :--- |
+| **Memory Footprint** | **< 10 MB RAM** | > 1 GB RAM |
+| **Cold Startup** | **< 1 second** (~5 ms CLI boot) | 15 – 30+ seconds |
+| **Packaging** | **Single static binary** | Virtualenvs / `node_modules` / containers |
+| **Minimum Hardware** | **$10 Edge SBC / Raspberry Pi** | $600+ Workstation / Cloud VM |
+
+### System Architecture & Workspace Layout
+
+<p align="center">
+  <img src="assets/arch.jpg" alt="RDxClaw System Architecture" width="760">
+</p>
+
+RDxClaw keeps all of your agent's data organized inside a single workspace folder (default `~/.rdxclaw/workspace/`):
+- `memory/` — Long-term Markdown notes (`MEMORY.md`, heartbeat checklists).
+- `knowledge/` — Local BM25 search indexes for private RAG.
+- `sessions/` — Per-turn checkpointed conversation histories for crash recovery.
+- `skills/` — Installed `SKILL.md` capability packages.
+- `swarm/` — Persistent background sub-agent task state.
 
 ---
 
-## ♾️ Multi-API Quota Fallback (Enterprise)
+## CLI and API Reference
 
-RDxClaw supports **automatic, mid-task provider rotation**. If your primary API key hits a quota limit (429) or runs out of credits, the agent immediately swaps to a fallback key/model without losing any session context.
+### Essential CLI Commands
+| Command | Purpose |
+| :--- | :--- |
+| `rdxclaw onboard` | Run the interactive setup wizard and create `~/.rdxclaw/config.json`. |
+| `rdxclaw server --port 8080` | Start Mission Control web UI and the REST/SSE API server. |
+| `rdxclaw agent -m "Prompt"` | Run a single prompt from the command line (omit `-m` for interactive chat). |
+| `rdxclaw gateway` | Run RDxClaw connected to messaging channels (Telegram, Discord, Slack, WhatsApp, LINE). |
+| `rdxclaw skills list-builtin` | List built-in skills (`list`, `install`, `remove`, `search`, `show` also supported). |
+| `rdxclaw swarm list` | List background swarm agents (`kill <id>` to stop one). |
+| `rdxclaw cron` | Manage scheduled recurring agent jobs. |
+| `rdxclaw status` | Show current configuration and system status. |
+| `rdxclaw version` | Print binary version and build metadata. |
 
-### Setup
-Configure fallbacks in your `~/.rdxclaw/config.json` by adding a `fallbacks` array reachable under `agents.defaults`:
+### REST API Endpoints
+Protected endpoints require `Authorization: Bearer <RDXCLAW_SERVER_API_KEY>` (or `?api_key=...` for SSE `EventSource`).
+
+| Method & Path | Auth | Description |
+| :--- | :---: | :--- |
+| `GET /health` & `GET /ready` | Public | Simple liveness/readiness check (`{"status":"ok"}`). |
+| `GET /healthz` | Public | Structured diagnostic check (workspace, agent loop, swarm, sessions, uptime). |
+| `GET /metrics` | Required | Zero-dependency Prometheus metrics (`memory`, `goroutines`, `http_requests`, `sse_clients`, `swarm_agents`, `sessions`). |
+| `POST /v1/chat/completions` | Required | OpenAI-compatible chat endpoint (`stream: true` for SSE streaming). |
+| `GET /v1/events` | Required | Live SSE stream pushing real-time status, telemetry, and activity events. |
+| `GET /v1/agents` & `DELETE /v1/agents/{id}` | Required | List active swarm agents or terminate a running sub-agent. |
+| `GET /v1/skills` & `POST /v1/skills/{skill}/execute` | Required | List installed skills or execute a skill with input. |
+| `GET /v1/files`, `/v1/files/content`, `POST /v1/files/save` | Required | Browse, read, and edit workspace Markdown files (sandbox-enforced). |
+| `GET /v1/sessions` & `POST /v1/sessions/resume` | Required | List mission logs and resume interrupted sessions. |
+| `POST /v1/webhooks/{path}` | Required | Ingest external webhook events directly into the agent loop. |
+
+---
+
+## Security & Enterprise Reliability
+
+- **Strict Workspace Sandboxing:** When `restrict_to_workspace: true` (the default), all file tools, shell `working_dir` overrides, `grep_search`, and API file endpoints resolve symlinks and block `../` or sibling-directory escapes.
+- **Hardened Web & API Layer:** Constant-time API key verification (`crypto/subtle`), per-IP token-bucket rate limiting, CORS controls, and full DOM/XSS escaping across Mission Control.
+- **3-Tier Prompt Caching & Turn-Atomic Compaction:** Keeps system identity prefixes stable for high KV-cache reuse and compacts long histories without ever splitting tool-call/result pairs or corrupting UTF-8 characters.
+- **Concurrent Read-Only Tool Execution:** Batches parallel read-only tool calls (`read_file`, `list_dir`, `grep_search`, `file_search`, `web_search`, `web_fetch`) across goroutines to cut round-trip latency.
+- **Zero-Downtime Upgrades & Live Hot-Reload:** Supports graceful binary handoff (`SIGUSR2` via `tableflip`) and automatic config/skill reloading via `fsnotify`.
+
+### Automatic Multi-API Quota Fallback
+If your primary API key runs out of credits or hits a quota limit, RDxClaw can automatically rotate to backup providers mid-task without losing session context. Add a `fallbacks` array under `agents.defaults` in `~/.rdxclaw/config.json`:
 
 ```json
 {
@@ -223,9 +250,9 @@ Configure fallbacks in your `~/.rdxclaw/config.json` by adding a `fallbacks` arr
           "api_key": "sk-ant-..."
         },
         {
-          "provider": "openai",
-          "model": "gpt-4o",
-          "api_key": "sk-proj-..."
+          "provider": "gemini",
+          "model": "gemini-2.5-pro",
+          "api_key": "AIza..."
         }
       ]
     }
@@ -233,45 +260,50 @@ Configure fallbacks in your `~/.rdxclaw/config.json` by adding a `fallbacks` arr
 }
 ```
 
-- **Automatic Detection**: Seamlessly catches rate limits and "insufficient quota" errors.
-- **Zero-Loss Handoff**: The agent retries the current turn with the backup key, maintaining full memory.
-- **Dashboard Alerts**: Mission Control displays a warning notification whenever a failover occurs.
+---
+
+## Troubleshooting FAQ
+
+<details>
+<summary><strong>Mission Control shows "ACCESS_RESTRICTED" or rejects my password</strong></summary>
+
+Make sure `RDXCLAW_SERVER_API_KEY` is set in your `.env` file (or exported in your shell) **before** running `rdxclaw server`. Enter that exact password into the Mission Control prompt (or click the padlock icon in the top-right bar to update it).
+</details>
+
+<details>
+<summary><strong>How do I run RDxClaw 100% free and offline?</strong></summary>
+
+Install [Ollama](https://ollama.com/), pull a local model (for example `ollama pull qwen2.5:7b`), and set your `.env` or `~/.rdxclaw/config.json` provider to `ollama` with `api_base: "http://localhost:11434/v1"`. No external API key is needed.
+</details>
+
+<details>
+<summary><strong>The agent says "access denied: path is outside the workspace"</strong></summary>
+
+This is the workspace sandbox protecting your machine. By default, RDxClaw only allows file and shell operations inside `~/.rdxclaw/workspace` (or the directory configured under `agents.defaults.workspace`). Place files you want the agent to work on inside that folder, or change `workspace` in `~/.rdxclaw/config.json`.
+</details>
+
+<details>
+<summary><strong><code>make build</code> fails with a Go version error</strong></summary>
+
+RDxClaw requires **Go 1.25.7 or newer** (see `go.mod`). Check your version with `go version` and install the latest Go toolchain from [go.dev/dl](https://go.dev/dl/).
+</details>
 
 ---
 
-## 📝 Recent Changes
+## Roadmap & Community
 
-| Commit | Description |
-|--------|-------------|
-| `HEAD` | **SoTA Cognitive & Execution Overhaul** — 3-Tier prompt caching architecture, turn-atomic session compaction, concurrent read-only tool execution, resilient multi-tier file editing, deep codebase grep/search tools, autonomous procedural skill synthesis, and Gemini API endpoint fix. |
-| `dffad18` | **Zero-Downtime Hot-Reload** — Graceful process handoff via `tableflip` + `SIGUSR2`, drain-aware loops, and `fsnotify` file watching for live capability injection. CI pipeline updated to block broken deploys. |
-| `7f3f7ad` | **XSS Safety** — Escaped all raw user/event content injected into Mission Control DOM to prevent cross-site scripting. |
-| `5b0e97b` | **Server-Side Events** — Added SSE uplink (`/v1/events`) for real-time status, activity, and telemetry broadcasting to all connected clients. |
-| `dcad6ff` | **Global Session Management** — Session persistence layer with list, resume, and interrupt detection for all agent tasks. |
-| `f1828d2` | **Command Palette** — `Ctrl+Space` spotlight with navigation, theme switching, file search, and bulk agent control. |
-| `c1b096c` | **Telemetry Premium** — Three-panel latency breakdown (Last/Session/Global) with live pulse chart and stacked bar visualizer. |
-| `46444ee` | **Mission Control Overhaul** — Full Matrix-themed redesign with glassmorphism cards, CRT scanlines, typing cursors, and glitch effects. |
-| `93c0d6d` | **Panic Recovery** — Added `recover()` guards around critical Go runtime paths to prevent silent crashes. |
-| `4f91a03` | **Endpoint Restoration** — Fixed regression in file-listing and agent management endpoints after core overhaul. |
-| `1e55d18` | **Core Overhaul** — Major refactor of agent loop, swarm management, and provider rotation architecture. |
+Contributions and Pull Requests are welcome!
 
----
+- [x] **Phases 1–4:** Enterprise Core, Skill App Standard, Corporate Memory (BM25), Swarm Orchestration
+- [x] **Phase 4.5:** Mission Control Dashboard, SSE Uplink, Failsafe Recovery, Security & Performance Hardening
+- [ ] **Phase 5:** Edge Voice Intelligence (TTS / STT)
+- [ ] **Phase 6:** Computer Vision & Edge AI
+- [ ] **Phase 7:** Multi-Node Mesh Swarm Networks
 
-## 🏢 Enterprise Support & Roadmap
-
-PRs welcome! RDxClaw is built for community growth and professional reliability.
-
-1. [x] Phase 1-4: Enterprise Platform Core (Done 2026-02-17)
-2. [x] Phase 4.5: Mission Control & Failsafe Hardening (Done 2026-04-05)
-3. [ ] Phase 5: Voice Intelligence (Edge TTS/STT)
-4. [ ] Phase 6: Computer Vision & Edge AI
-5. [ ] Phase 7: Multi-Node Mesh Swarm Networks
-
-Join the conversation: [Discord](https://discord.gg/R5Tu7p8SM2)
-
----
+Join the community on [Discord](https://discord.gg/R5Tu7p8SM2) or visit [sterlites.com](https://sterlites.com).
 
 <div align="center">
-  <p><b>RDxClaw: Building the Edge of Intelligence.</b></p>
-  <img src="assets/clawdchat-icon.png" width="48" height="48" alt="RDxClaw">
+  <br>
+  <img src="assets/clawdchat-icon.png" width="48" height="48" alt="RDxClaw Icon">
+  <p><strong>RDxClaw — Autonomous AI at the Edge.</strong></p>
 </div>
