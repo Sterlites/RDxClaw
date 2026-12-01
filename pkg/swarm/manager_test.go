@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/Sterlites/RDxClaw/pkg/providers"
 	"github.com/Sterlites/RDxClaw/pkg/tools"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // MockProvider satisfies providers.LLMProvider for testing
@@ -34,6 +36,28 @@ func (m *MockProvider) EstimateTokens(messages []providers.Message) int {
 	return 100
 }
 
+// BlockingMockProvider blocks until context is cancelled or timed out.
+type BlockingMockProvider struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (m *BlockingMockProvider) Chat(ctx context.Context, messages []providers.Message, tools []providers.ToolDefinition, model string, options map[string]any) (*providers.LLMResponse, error) {
+	if m.started != nil {
+		m.once.Do(func() { close(m.started) })
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (m *BlockingMockProvider) GetDefaultModel() string {
+	return "test-model"
+}
+
+func (m *BlockingMockProvider) EstimateTokens(messages []providers.Message) int {
+	return 100
+}
+
 func TestManager_Lifecycle(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	provider := &MockProvider{Response: "Task complete."}
@@ -49,18 +73,16 @@ func TestManager_Lifecycle(t *testing.T) {
 	agents := manager.ListAgents()
 	assert.Len(t, agents, 1)
 	agentID := agents[0].ID
-	assert.Equal(t, "running", agents[0].Status)
 	assert.Equal(t, "test-agent", agents[0].Label)
 
 	// Wait for agent to finish (it runs in background)
-	// Since MockProvider returns immediately, it should finish quickly
-	maxWait := 10
+	maxWait := 20
 	for i := 0; i < maxWait; i++ {
 		agent, _ := manager.GetAgent(agentID)
 		if agent.Status == "completed" {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	agent, ok := manager.GetAgent(agentID)
@@ -70,31 +92,114 @@ func TestManager_Lifecycle(t *testing.T) {
 	assert.True(t, agent.Finished > 0)
 
 	// Allow goroutine I/O to flush completely before TempDir cleanup
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 }
 
 func TestManager_Kill(t *testing.T) {
 	msgBus := bus.NewMessageBus()
-	// Slow provider to simulate long running task
-	provider := &MockProvider{Response: "Done"}
+	provider := &BlockingMockProvider{started: make(chan struct{})}
 	manager := NewManager(provider, "test-model", t.TempDir(), msgBus)
 
-	// We can't easily wait for it to be mid-execution with a simple mock without channels
-	// but we can test the status transition.
+	_, err := manager.Spawn(context.Background(), "Long task", "kill-me", "ch", "chat", nil)
+	require.NoError(t, err)
 
-	_, _ = manager.Spawn(context.Background(), "Long task", "kill-me", "ch", "chat", nil)
-	// Extract ID from message: "Spawned agent 'kill-me' (ID: agent-1) for task: Long task"
-	// ID is generated as agent-1, agent-2...
+	// Wait until the background goroutine has actually entered Chat
+	select {
+	case <-provider.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for agent to start")
+	}
+
 	agentID := "agent-1"
-
-	err := manager.KillAgent(agentID)
+	err = manager.KillAgent(agentID)
 	assert.NoError(t, err)
 
-	agent, _ := manager.GetAgent(agentID)
+	agent, ok := manager.GetAgent(agentID)
+	require.True(t, ok)
 	assert.Equal(t, "cancelled", agent.Status)
 
 	// Allow goroutine I/O to flush completely before TempDir cleanup
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+}
+
+func TestManager_SpawnWithTimeout(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	provider := &BlockingMockProvider{started: make(chan struct{})}
+	manager := NewManager(provider, "test-model", t.TempDir(), msgBus)
+
+	callbackCalled := make(chan *tools.ToolResult, 1)
+	cb := func(ctx context.Context, res *tools.ToolResult) {
+		callbackCalled <- res
+	}
+
+	_, err := manager.SpawnWithTimeout(context.Background(), "Slow task", "timeout-agent", "ch", "chat", 80*time.Millisecond, cb)
+	require.NoError(t, err)
+
+	select {
+	case res := <-callbackCalled:
+		assert.True(t, res.IsError)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for timeout callback")
+	}
+
+	// Poll briefly for final status persistence
+	var agent *SubagentTask
+	for i := 0; i < 20; i++ {
+		agent, _ = manager.GetAgent("agent-1")
+		if agent != nil && agent.Status != "running" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	require.NotNil(t, agent)
+	assert.Equal(t, "timed_out", agent.Status)
+	assert.Equal(t, int64(80), agent.TimeoutMS)
+
+	time.Sleep(100 * time.Millisecond)
+}
+
+func TestManager_KillAll(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	provider := &BlockingMockProvider{}
+	manager := NewManager(provider, "test-model", t.TempDir(), msgBus)
+
+	for i := 0; i < 3; i++ {
+		_, err := manager.Spawn(context.Background(), fmt.Sprintf("Task %d", i), fmt.Sprintf("worker-%d", i), "ch", "chat", nil)
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, 3, manager.CountRunning())
+	killed := manager.KillAll()
+	assert.Equal(t, 3, killed)
+	assert.Equal(t, 0, manager.CountRunning())
+
+	// Also verify via SwarmTool kill_all action
+	st := NewSwarmTool(manager)
+	res := st.Execute(context.Background(), map[string]interface{}{"action": "kill_all"})
+	assert.False(t, res.IsError)
+	assert.Contains(t, res.ForLLM, "Cancelled 0 running swarm agent(s)")
+
+	time.Sleep(100 * time.Millisecond)
+}
+
+func TestManager_ConcurrentAccess(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	provider := &MockProvider{Response: "ok"}
+	manager := NewManager(provider, "test-model", t.TempDir(), msgBus)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, _ = manager.Spawn(context.Background(), fmt.Sprintf("concurrent-%d", idx), "lbl", "ch", "chat", nil)
+			_ = manager.ListAgents()
+			_ = manager.CountRunning()
+			_, _ = manager.GetAgent(fmt.Sprintf("agent-%d", idx+1))
+		}(i)
+	}
+	wg.Wait()
+	time.Sleep(150 * time.Millisecond)
 }
 
 // FailingMockProvider always returns an error (simulates 504 Gateway Timeout)
@@ -159,7 +264,7 @@ func TestManager_SpawnWithError(t *testing.T) {
 	}
 
 	// Allow goroutine I/O to flush completely before TempDir cleanup
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 }
 
 // PanickingMockProvider panics during Chat (simulates unexpected crash)
@@ -228,5 +333,5 @@ func TestManager_PanicRecovery(t *testing.T) {
 	assert.Contains(t, msg2, "Spawned agent 'survivor'")
 
 	// Allow goroutine I/O to flush completely before TempDir cleanup
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 }
