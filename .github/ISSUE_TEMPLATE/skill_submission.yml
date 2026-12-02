@@ -1,0 +1,35 @@
+name: Skill App Submission
+description: Propose or share a new Skill App (SKILL.md) for the RDxClaw community
+title: "[Skill]: "
+labels: ["enhancement", "skill-app"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share a reusable `SKILL.md` workflow with the RDxClaw community!
+  - type: input
+    id: skill_name
+    attributes:
+      label: Skill Name
+      placeholder: e.g. invoice_extractor, daily_github_digest
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What does this skill do?
+      placeholder: Describe the user problem it solves and which built-in tools it uses.
+    validations:
+      required: true
+  - type: textarea
+    id: skill_md
+    attributes:
+      label: SKILL.md Draft (optional)
+      render: markdown
+      placeholder: |
+        ---
+        name: my_skill
+        description: Short description
+        ---
+        # Instructions
+        ...
