@@ -9,6 +9,8 @@
     <img src="https://img.shields.io/badge/RAM-%3C10MB-10b981?style=flat" alt="Less than 10MB RAM">
     <img src="https://img.shields.io/badge/Startup-%3C1s-f59e0b?style=flat" alt="Under 1s Startup">
     <img src="https://img.shields.io/badge/Security-Pairing_%2B_Sandbox-6366f1?style=flat" alt="Pairing and Sandbox Security">
+    <a href="https://github.com/Sterlites/RDxClaw/stargazers"><img src="https://img.shields.io/github/stars/Sterlites/RDxClaw?style=flat&logo=github&color=f59e0b" alt="GitHub Stars"></a>
+    <a href="https://discord.gg/R5Tu7p8SM2"><img src="https://img.shields.io/badge/Discord-Join_Community-5865F2?style=flat&logo=discord&logoColor=white" alt="Discord Community"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat" alt="MIT License"></a>
     <a href="https://sterlites.com"><img src="https://img.shields.io/badge/Website-Sterlites.com-0ea5e9?style=flat&logo=google-chrome&logoColor=white" alt="Sterlites Website"></a>
   </p>
@@ -69,6 +71,31 @@ Unlike a standard web chatbot that can only *talk*, **RDxClaw** is a private, au
 - **Proactive reminders & recurring tasks** — ask your agent to remind you later or send daily morning briefings directly to your active chat.
 - **Local Corporate Memory (BM25 RAG)** — search and recall your own documents locally without external vector databases.
 - **Runs anywhere** — compiles into a single static Go binary using **<10MB RAM** and booting in **under 1 second** (from a $10 Raspberry Pi to cloud servers).
+
+---
+
+### See RDxClaw in Action
+
+<div align="center">
+
+| Local BM25 & Episodic Memory | Autonomous Web & File Research | Proactive Cron & Reminders |
+| :---: | :---: | :---: |
+| <img src="assets/rdxclaw_memory.gif" width="260" alt="RDxClaw Episodic Memory Demo"> | <img src="assets/rdxclaw_search.gif" width="260" alt="RDxClaw Autonomous Search Demo"> | <img src="assets/rdxclaw_scedule.gif" width="260" alt="RDxClaw Proactive Scheduler Demo"> |
+| <sub>0.138 ms recall across 10,000 episodes</sub> | <sub>Concurrent read-only goroutine pool</sub> | <sub>Pushes alerts to Telegram &amp; WhatsApp</sub> |
+
+</div>
+
+### Why Developers Star RDxClaw
+
+| Capability | RDxClaw (Pure Go, `CGO_ENABLED=0`) | Typical Python / Node Agent Frameworks |
+| :--- | :--- | :--- |
+| **Memory Footprint (100 Missions)** | **1.94 MB Heap** (+126 KB delta, 0 leaks) | 500 MB – 2+ GB RAM |
+| **Cold Boot Time** | **< 1 second** (~5 ms CLI) | 15 – 30+ seconds |
+| **10,000-Episode Recall Latency** | **0.138 ms** (`1,308 B/op`, `9 allocs`) | 50 – 300+ ms (external vector DB) |
+| **Policy Verifier Overhead** | **102 ns** read-only / **231 ns** mutating (`0 allocs`) | Heavy middleware / extra LLM calls |
+| **Native Channels & Pairing** | **WhatsApp QR + Telegram** + 6-digit pairing lock | External plugins / webhook tunnels |
+| **Governance & FinOps UI** | **Built-in Mission Control** (HITL, ROI, DLQ, SSE) | Paid SaaS add-on or separate frontend |
+| **Deployment** | **Single static binary** (`amd64` / `arm64` / `riscv64`) | Docker + Python venv + Redis/Postgres |
 
 ---
 
@@ -249,6 +276,37 @@ go test -race ./...
 - **Strict Workspace Sandboxing:** All file tools, attachment downloads, `grep_search`, shell `working_dir`, and API file routes enforce symlink-aware workspace confinement.
 - **Hardened Web & Auth:** Constant-time API key checks (`crypto/subtle`), per-IP rate limiting, and full XSS escaping in Mission Control.
 - **Multi-API Quota Fallback:** Configure `agents.defaults.fallbacks` in `config.yaml` for automatic mid-task provider rotation on rate limits or quota exhaustion.
+
+---
+
+## Build & Share a Skill in 60 Seconds
+
+RDxClaw skills are simple Markdown files — no SDK boilerplate required. Drop a `SKILL.md` into `workspace/skills/my_skill/` and RDxClaw hot-reloads it live:
+
+```markdown
+---
+name: daily_github_digest
+description: Summarize new PRs, issues, and star growth every morning at 9am.
+---
+# Daily GitHub Digest
+1. Fetch repository activity via `web_fetch`.
+2. Summarize open PRs, new issues, and key takeaways in 5 bullet points.
+3. Deliver the briefing to the user's active Telegram or WhatsApp chat.
+```
+
+Want to share your skill with the community? Check out **[`CONTRIBUTING.md`](CONTRIBUTING.md)** or submit it via our **Skill App Submission** issue template!
+
+---
+
+## Community, Security & Star History
+
+- **Contributing:** Read [`CONTRIBUTING.md`](CONTRIBUTING.md) — PRs for new Skill Apps, adapters, and benchmarks are always welcome.
+- **Security:** Read [`SECURITY.md`](SECURITY.md) for our sandboxing model and private vulnerability reporting.
+- **Performance Proof:** Read [`docs/FOOTPRINT_FLOW.md`](docs/FOOTPRINT_FLOW.md) for full architecture diagrams and `go test -benchmem` numbers.
+
+If RDxClaw saves you RAM, money, or engineering time, please **⭐ Star this repository** and **follow [@Sterlites](https://github.com/Sterlites)** to support upcoming Edge Voice, Vision, and Mesh Swarm releases!
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Sterlites/RDxClaw&type=Date)](https://star-history.com/#Sterlites/RDxClaw&Date)
 
 ---
 
