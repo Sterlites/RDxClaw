@@ -104,6 +104,8 @@ document.querySelectorAll('.nav-item').forEach(el => {
     if (el.dataset.target === 'swarm') loadAgents();
     if (el.dataset.target === 'skills') loadSkills();
     if (el.dataset.target === 'docs') loadFiles();
+    if (el.dataset.target === 'reasoning') loadReasoningMemory();
+    if (el.dataset.target === 'business') loadBusinessCenter();
     if (el.dataset.target === 'sessions') loadSessions();
   });
 });
@@ -212,6 +214,27 @@ function initEventSource() {
     }
   });
   
+  eventSource.addEventListener('APPROVAL_REQUIRED', (e) => {
+    try {
+      const payload = JSON.parse(e.data);
+      const req = payload.data || {};
+      const banner = document.getElementById('hitlAlertBanner');
+      const txt = document.getElementById('hitlAlertText');
+      if (banner && txt) {
+        txt.textContent = `// APPROVAL_REQUIRED: ${req.tool_name || 'tool'} (${req.risk_level || 'high'}) — ${req.reason || ''}`;
+        banner.style.display = 'flex';
+      }
+      showToast(`HITL APPROVAL REQUIRED: ${req.tool_name || 'action'}`, 'error');
+      loadApprovals();
+    } catch (err) { console.error(err); }
+  });
+
+  eventSource.addEventListener('APPROVAL_RESOLVED', () => { loadApprovals(); });
+  eventSource.addEventListener('EPISODE_UPDATED', () => {
+    const active = document.querySelector('.section.active');
+    if (active && active.id === 'reasoning') loadReasoningMemory();
+  });
+
   eventSource.addEventListener('activity', (e) => {
     try {
       const payload = JSON.parse(e.data);
@@ -494,6 +517,8 @@ function renderStatus(data) {
       updateVal('lastLLM', formatDuration(tel.last_response.llm_calls_ms));
       updateVal('lastTools', formatDuration(tel.last_response.tool_exec_ms));
       updateVal('lastPrep', formatDuration(tel.last_response.response_prepare_ms));
+      updateVal('lastRecall', tel.last_response.episodic_recall_ms !== undefined ? `${Number(tel.last_response.episodic_recall_ms).toFixed(2)}ms` : '<1ms');
+      updateVal('lastVerifier', tel.last_response.verifier_gate_ms !== undefined ? `${Number(tel.last_response.verifier_gate_ms).toFixed(2)}ms` : '<0.2ms');
       
       renderLatencyVisualizer(tel.last_response);
       renderPulse(tel.last_response.total_ms);
@@ -670,9 +695,13 @@ async function loadSkills() {
     const desc = skill.description || skill.Description || 'undefined';
     const source = skill.source || skill.Source || 'undefined';
     const caps = skill.capabilities || skill.Capabilities || 'None';
+    const inv = skill.invocations || 0;
+    const fitBadge = inv > 0
+      ? `<div style="margin-top:4px; font-size:0.75rem; color:var(--matrix-lime);">FITNESS: ${Number(skill.fitness_score || 0).toFixed(0)}% · ${inv} runs · ${Number(skill.avg_latency_ms || 0).toFixed(0)}ms</div>`
+      : '';
 
     tr.innerHTML = `
-      <td><strong>${escapeHTML(String(name))}</strong><div class="skill-desc">${escapeHTML(String(desc))}</div></td>
+      <td><strong>${escapeHTML(String(name))}</strong><div class="skill-desc">${escapeHTML(String(desc))}</div>${fitBadge}</td>
       <td><span class="badge badge-info">${escapeHTML(String(source))}</span></td>
       <td>${escapeHTML(String(caps))}</td>
       <td class="skill-action-cell"></td>
@@ -1301,3 +1330,314 @@ async function handlePairingAction(code, action) {
     loadChannelsStatus();
   }
 }
+
+
+// --- Reasoning Memory & Business Value Center ---
+
+async function loadReasoningMemory() {
+  const q = document.getElementById('memSearchInput')?.value || '';
+  const outcome = document.getElementById('memOutcomeFilter')?.value || 'all';
+  const data = await fetchJSON(`/memory/episodes?q=${encodeURIComponent(q)}&outcome=${encodeURIComponent(outcome)}`);
+  const tbody = document.getElementById('episodesTableBody');
+  if (!data || !tbody) return;
+
+  const toggle = document.getElementById('memEnabledToggle');
+  const slider = document.getElementById('memTokenSlider');
+  const sliderVal = document.getElementById('memTokenVal');
+  if (toggle) toggle.checked = Boolean(data.enabled);
+  if (slider && data.token_budget) {
+    slider.value = data.token_budget;
+    if (sliderVal) sliderVal.textContent = String(data.token_budget);
+  }
+
+  tbody.innerHTML = '';
+  const list = data.episodes || [];
+  if (list.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No reasoning episodes match this filter.</td></tr>';
+    return;
+  }
+
+  list.forEach(ep => {
+    const tr = document.createElement('tr');
+    const chain = (ep.tool_skill_chain || []).join(' -> ');
+    tr.innerHTML = `
+      <td><strong>${escapeHTML(String(ep.task_intent || ''))}</strong>${chain ? `<div style="font-size:0.75rem; color:var(--matrix-dim);">${escapeHTML(chain)}</div>` : ''}</td>
+      <td><span class="badge">${escapeHTML(String(ep.outcome || 'success').toUpperCase())}</span>${ep.pinned ? ' <span class="badge">PINNED</span>' : ''}</td>
+      <td>${escapeHTML(String(ep.verified_lesson || ''))}</td>
+      <td class="ep-actions"></td>
+    `;
+    const cell = tr.querySelector('.ep-actions');
+
+    const pinBtn = document.createElement('button');
+    pinBtn.className = 'btn-matrix btn-small';
+    pinBtn.textContent = ep.pinned ? 'UNPIN' : 'PIN';
+    pinBtn.addEventListener('click', async () => {
+      await fetchJSON(`/memory/episodes/${encodeURIComponent(ep.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned: !ep.pinned })
+      });
+      loadReasoningMemory();
+    });
+    cell.appendChild(pinBtn);
+
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn-matrix btn-small';
+    editBtn.textContent = 'EDIT';
+    editBtn.addEventListener('click', async () => {
+      const updated = prompt('Edit verified lesson:', ep.verified_lesson || '');
+      if (updated !== null && updated.trim() !== '') {
+        await fetchJSON(`/memory/episodes/${encodeURIComponent(ep.id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ verified_lesson: updated.trim() })
+        });
+        loadReasoningMemory();
+      }
+    });
+    cell.appendChild(editBtn);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn-matrix btn-danger btn-small';
+    delBtn.textContent = 'DEL';
+    delBtn.addEventListener('click', async () => {
+      await fetchJSON(`/memory/episodes/${encodeURIComponent(ep.id)}`, { method: 'DELETE' });
+      loadReasoningMemory();
+    });
+    cell.appendChild(delBtn);
+
+    tbody.appendChild(tr);
+  });
+}
+
+async function loadBusinessCenter() {
+  await Promise.all([loadROI(), loadBusinessConfig(), loadApprovals(), loadDLQ()]);
+}
+
+async function loadROI() {
+  const roi = await fetchJSON('/business/roi');
+  if (!roi) return;
+  const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setT('roiValueSaved', `$${Number(roi.total_value_saved_usd || 0).toFixed(2)}`);
+  setT('roiTokenCost', `$${Number(roi.total_cost_usd || 0).toFixed(4)}`);
+  setT('roiCacheEff', `${Number(roi.avg_cache_efficiency_pct || 0).toFixed(1)}%`);
+  setT('roiSlaPct', `${Number(roi.sla_compliance_pct || 100).toFixed(1)}%`);
+  setT('roiAutoRepairs', String(roi.total_auto_repairs || 0));
+  setT('roiFailovers', String(roi.total_provider_failovers || 0));
+}
+
+async function loadBusinessConfig() {
+  const cfg = await fetchJSON('/business/config');
+  if (!cfg) return;
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+  setChk('memEnabledToggle', cfg.reasoning_memory_enabled);
+  setVal('memTokenSlider', cfg.reasoning_max_tokens);
+  const tv = document.getElementById('memTokenVal');
+  if (tv && cfg.reasoning_max_tokens) tv.textContent = String(cfg.reasoning_max_tokens);
+  setChk('cfgSchemaVerifier', cfg.schema_verifier_enabled);
+  setChk('cfgAutoRepair', cfg.auto_repair_enabled);
+  setVal('cfgHitlMode', cfg.hitl_mode || 'external_writes');
+  setVal('cfgMaxCostUsd', cfg.max_cost_usd_per_mission);
+  setVal('cfgMaxTokens', cfg.max_tokens_per_mission);
+  setVal('cfgSlaTargetMs', cfg.sla_target_ms);
+  setVal('cfgBaselineMin', cfg.human_baseline_minutes);
+}
+
+async function saveBusinessConfig() {
+  const payload = {
+    reasoning_memory_enabled: Boolean(document.getElementById('memEnabledToggle')?.checked),
+    reasoning_max_tokens: parseInt(document.getElementById('memTokenSlider')?.value || '1000', 10),
+    schema_verifier_enabled: Boolean(document.getElementById('cfgSchemaVerifier')?.checked),
+    auto_repair_enabled: Boolean(document.getElementById('cfgAutoRepair')?.checked),
+    hitl_mode: document.getElementById('cfgHitlMode')?.value || 'external_writes',
+    max_cost_usd_per_mission: parseFloat(document.getElementById('cfgMaxCostUsd')?.value || '2.5'),
+    max_tokens_per_mission: parseInt(document.getElementById('cfgMaxTokens')?.value || '200000', 10),
+    sla_target_ms: parseInt(document.getElementById('cfgSlaTargetMs')?.value || '15000', 10),
+    human_baseline_minutes: parseFloat(document.getElementById('cfgBaselineMin')?.value || '12'),
+    human_hourly_rate_usd: 75.0
+  };
+  const res = await fetchJSON('/business/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (res) showToast('GUARDRAILS_UPDATED_LIVE', 'success');
+}
+
+async function loadApprovals() {
+  const data = await fetchJSON('/business/approvals?status=pending');
+  const box = document.getElementById('hitlApprovalsList');
+  const banner = document.getElementById('hitlAlertBanner');
+  if (!data || !box) return;
+  const list = data.approvals || [];
+  if (list.length === 0) {
+    box.innerHTML = '<span class="empty-state">No pending high-risk tool approvals.</span>';
+    if (banner) banner.style.display = 'none';
+    return;
+  }
+  box.innerHTML = '';
+  list.forEach(req => {
+    const card = document.createElement('div');
+    card.style.border = '1px solid rgba(0,255,65,0.25)';
+    card.style.padding = '10px';
+    card.style.marginBottom = '8px';
+
+    const hdr = document.createElement('div');
+    hdr.textContent = `[${String(req.risk_level || 'high').toUpperCase()}] ${req.tool_name} — ${req.reason}`;
+    card.appendChild(hdr);
+
+    const pre = document.createElement('pre');
+    pre.style.fontSize = '0.75rem';
+    pre.textContent = JSON.stringify(req.arguments || {}, null, 2);
+    card.appendChild(pre);
+
+    const actions = document.createElement('div');
+    actions.style.display = 'flex';
+    actions.style.gap = '8px';
+
+    const approveBtn = document.createElement('button');
+    approveBtn.className = 'btn-matrix btn-small';
+    approveBtn.textContent = 'APPROVE';
+    approveBtn.addEventListener('click', () => resolveApproval(req.id, 'approve', null));
+    actions.appendChild(approveBtn);
+
+    const editApproveBtn = document.createElement('button');
+    editApproveBtn.className = 'btn-matrix btn-small';
+    editApproveBtn.textContent = 'EDIT & APPROVE';
+    editApproveBtn.addEventListener('click', () => {
+      const edited = prompt('Modified JSON arguments:', JSON.stringify(req.arguments || {}));
+      if (edited) {
+        try {
+          resolveApproval(req.id, 'approve', JSON.parse(edited));
+        } catch (e) { showToast('INVALID_JSON_PAYLOAD', 'error'); }
+      }
+    });
+    actions.appendChild(editApproveBtn);
+
+    const rejectBtn = document.createElement('button');
+    rejectBtn.className = 'btn-matrix btn-danger btn-small';
+    rejectBtn.textContent = 'REJECT';
+    rejectBtn.addEventListener('click', () => resolveApproval(req.id, 'reject', null));
+    actions.appendChild(rejectBtn);
+
+    card.appendChild(actions);
+    box.appendChild(card);
+  });
+}
+
+async function resolveApproval(id, decision, modifiedArgs) {
+  const body = { decision, note: 'Mission Control operator' };
+  if (modifiedArgs) body.modified_args = modifiedArgs;
+  const res = await fetchJSON(`/business/approvals/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (res) {
+    showToast(`APPROVAL_${decision.toUpperCase()}D`, 'success');
+    loadApprovals();
+  }
+}
+
+async function loadDLQ() {
+  const data = await fetchJSON('/business/dlq');
+  const box = document.getElementById('dlqList');
+  if (!data || !box) return;
+  const list = data.entries || [];
+  if (list.length === 0) {
+    box.innerHTML = '<span class="empty-state">Dead-Letter Queue is empty.</span>';
+    return;
+  }
+  box.innerHTML = '';
+  list.forEach(item => {
+    const row = document.createElement('div');
+    row.style.display = 'flex';
+    row.style.justifyContent = 'space-between';
+    row.style.alignItems = 'center';
+    row.style.padding = '6px 0';
+    row.style.borderBottom = '1px solid rgba(0,255,65,0.1)';
+
+    const txt = document.createElement('span');
+    txt.textContent = `[HTTP ${item.status_code}] ${item.method} ${item.url} (key: ${String(item.idempotency_key || '').slice(0, 12)}...)`;
+    row.appendChild(txt);
+
+    const btns = document.createElement('div');
+    btns.style.display = 'flex';
+    btns.style.gap = '6px';
+
+    const replayBtn = document.createElement('button');
+    replayBtn.className = 'btn-matrix btn-small';
+    replayBtn.textContent = 'REPLAY';
+    replayBtn.addEventListener('click', async () => {
+      const r = await fetchJSON(`/business/dlq/${encodeURIComponent(item.id)}/replay`, { method: 'POST' });
+      if (r) { showToast('DLQ_REPLAY_SUCCEEDED', 'success'); loadDLQ(); }
+    });
+    btns.appendChild(replayBtn);
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn-matrix btn-danger btn-small';
+    delBtn.textContent = 'PURGE';
+    delBtn.addEventListener('click', async () => {
+      await fetchJSON(`/business/dlq/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      loadDLQ();
+    });
+    btns.appendChild(delBtn);
+
+    row.appendChild(btns);
+    box.appendChild(row);
+  });
+}
+
+async function runWebhookTest(dryRun) {
+  const url = document.getElementById('whTestUrl')?.value?.trim();
+  const rawPayload = document.getElementById('whTestPayload')?.value || '{}';
+  const outEl = document.getElementById('whTestOutput');
+  if (!url) { showToast('ENTER_WEBHOOK_URL', 'error'); return; }
+  let payloadObj = {};
+  try { payloadObj = JSON.parse(rawPayload); } catch (e) { showToast('INVALID_JSON', 'error'); return; }
+  const res = await fetchJSON('/business/webhook/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, payload: payloadObj, dry_run: dryRun })
+  });
+  if (outEl) outEl.textContent = res ? JSON.stringify(res, null, 2) : 'Webhook request failed (check DLQ).';
+  loadDLQ();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('memRefreshBtn')?.addEventListener('click', loadReasoningMemory);
+  document.getElementById('memOutcomeFilter')?.addEventListener('change', loadReasoningMemory);
+  document.getElementById('memEnabledToggle')?.addEventListener('change', saveBusinessConfig);
+  document.getElementById('memTokenSlider')?.addEventListener('input', (e) => {
+    const v = document.getElementById('memTokenVal');
+    if (v) v.textContent = e.target.value;
+  });
+  document.getElementById('memTokenSlider')?.addEventListener('change', saveBusinessConfig);
+  document.getElementById('memPruneFailedBtn')?.addEventListener('click', async () => {
+    const r = await fetchJSON('/memory/episodes/prune-failed', { method: 'POST' });
+    if (r) { showToast(`PRUNED_${r.pruned}_FAILED_EPISODES`, 'success'); loadReasoningMemory(); }
+  });
+  document.getElementById('addCorporateRuleBtn')?.addEventListener('click', async () => {
+    const intent = document.getElementById('newRuleIntent')?.value?.trim() || 'Corporate Rule';
+    const lesson = document.getElementById('newRuleLesson')?.value?.trim();
+    const pinned = Boolean(document.getElementById('newRulePinned')?.checked);
+    if (!lesson) { showToast('LESSON_REQUIRED', 'error'); return; }
+    const created = await fetchJSON('/memory/episodes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_intent: intent, verified_lesson: lesson, pinned, outcome: 'success' })
+    });
+    if (created) {
+      document.getElementById('newRuleLesson').value = '';
+      showToast('CORPORATE_RULE_ADDED', 'success');
+      loadReasoningMemory();
+    }
+  });
+  document.getElementById('saveBusinessCfgBtn')?.addEventListener('click', saveBusinessConfig);
+  document.getElementById('whDryRunBtn')?.addEventListener('click', () => runWebhookTest(true));
+  document.getElementById('whLiveSendBtn')?.addEventListener('click', () => runWebhookTest(false));
+  document.getElementById('hitlAlertOpenBtn')?.addEventListener('click', () => {
+    document.querySelector('[data-target="business"]')?.click();
+  });
+});
