@@ -177,6 +177,66 @@ Protected endpoints require `Authorization: Bearer <RDXCLAW_SERVER_API_KEY>` (co
 
 ---
 
+## Episodic Reasoning Memory & Skill Fitness
+
+RDxClaw includes a zero-CGO **Episodic Reasoning Memory** (`pkg/memory`) that learns from every completed, repaired, or failed turn without bloating RAM or invalidating LLM prompt caches:
+
+- **Bounded Append-Only Ledger (`workspace/memory/episodes.jsonl`):** Stores structured episodes (`TaskIntent`, `ToolSkillChain`, `Outcome`, `RootCause`, `VerifiedLesson`, `LatencyMs`, `TokensUsed`, `Pinned`) alongside a fixed-capacity in-memory ring index (default `2048` entries, `<1.5 MB` heap ceiling).
+- **Sub-Millisecond Hybrid Recall (`0.138 ms` across 10,000 episodes):** Combines dense pooled BM25 token scoring, 14-day recency decay, `Pinned` corporate rule boost, and `failed`/`repaired` warning priority.
+- **Strict Tier-3 KV-Cache Lock:** Recalled lessons are injected **exclusively inside Tier 3 (Volatile Memory & Time)** under a configurable token ceiling (`reasoning_memory.max_tokens_tier3`, default `1000`–`1200`), keeping Tier 1 and Tier 2 100% byte-for-byte identical for maximum KV-cache reuse.
+- **Procedural Skill Fitness (`workspace/memory/skill_fitness.json`):** Automatically tracks per-skill `invocations`, `successes`, `failures`, `avg_latency_ms`, and `fitness_score`, surfaced live in `GET /v1/skills` and Mission Control.
+- **Zero-Loss Async Distillation:** Episode extraction runs asynchronously off the streaming critical path and flushes cleanly inside `AgentLoop.FlushAllState()` during `SIGUSR2` upgrades.
+
+---
+
+## Deterministic Business Value & Governance Engine
+
+Built directly into the agent loop (`pkg/business` + `pkg/tools/enterprise_webhook.go`), the Business Engine brings enterprise reliability and FinOps governance with **zero overhead on read-only tools (`102 ns/op`, 0 allocs)**:
+
+- **Pre-Execution Schema Validation & 1-Pass Auto-Repair (`231 ns/op`, 0 allocs):** Validates required parameters and JSON types before mutating/external tool calls; on mismatch, returns a deterministic error result (preserving Turn-Atomic tool-call/result pairing) so the agent self-repairs in 1 turn instead of failing external APIs.
+- **Atomic Budget Guardrails:** Lock-free `sync/atomic` counters enforce `max_cost_usd_per_mission`, `max_tokens_per_mission`, and `max_subagent_budget_usd`.
+- **Human-in-the-Loop (HITL) Approval Gate:** Configurable risk modes (`off`, `external_writes`, `strict`) suspend high-risk actions, persist pending approvals in `workspace/business/approvals.json` (surviving crashes/restarts), broadcast `APPROVAL_REQUIRED` over `/v1/events` SSE, and resume or abort upon operator decision.
+- **Autonomous ROI & SLA Telemetry (`workspace/business/roi.jsonl`):** Tracks per-mission cost (USD), estimated prompt cache hit %, SLA compliance, auto-repairs, provider failovers, and estimated minutes/dollars saved.
+- **Idempotent Enterprise Webhook Connector (`enterprise_webhook`):** Automatically computes deterministic SHA-256 `Idempotency-Key` headers, supports safe `dry_run` simulation, bounded exponential backoff, and Dead-Letter Queue (`workspace/business/dlq.jsonl`) capture with 1-click replay.
+
+For full end-to-end execution diagrams and measured Before vs. After footprint tables (`amd64` / `arm64` / `riscv64`), see **[`docs/FOOTPRINT_FLOW.md`](docs/FOOTPRINT_FLOW.md)**.
+
+---
+
+## Mission Control Interactive Panels & API Reference
+
+Every reasoning and business governance feature is live-controllable inside Mission Control:
+
+- **// REASONING_MEM Tab:** Toggle Episodic Recall on/off, adjust the Tier-3 Token Budget slider, search/filter episodes by outcome, **Pin/Unpin**, **Edit**, **Delete**, **Prune Failed**, or click **+ ADD_CORPORATE_RULE**.
+- **// BUSINESS_ROI Tab:** Monitor executive ROI & SLA cards, review the live **HITL Approval Queue** (with SSE alert banner + **APPROVE**, **EDIT & APPROVE**, **REJECT**), adjust **Governance & Budget Guardrails** live via `PUT /v1/business/config`, and run **Dry-Run / Live Webhook Tests** or **Replay / Purge** failed calls in the Dead-Letter Queue.
+- **Enhanced Existing Views:** Skills Library displays live **Fitness Score %**, run count, and avg latency; Latency Telemetry shows **Episodic Recall (ms)**, **Verifier Gate (ms)**, and **`TIER-1/2_CACHE LOCK: INTACT`**; `Ctrl+Space` Command Palette adds quick actions for toggling memory, reviewing approvals, replaying DLQ webhooks, and pruning failed episodes.
+
+### Copy-Pasteable API Examples
+```bash
+export API_KEY="your_RDXCLAW_SERVER_API_KEY"
+
+# 1. Search & list episodic reasoning memory
+curl -s -H "Authorization: Bearer $API_KEY"   "http://localhost:8080/v1/memory/episodes?outcome=repaired&limit=20"
+
+# 2. Inject a pinned corporate rule
+curl -s -X POST -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json"   -d '{"task_intent":"Billing Policy","verified_lesson":"Always run dry_run before live ERP webhooks","pinned":true}'   http://localhost:8080/v1/memory/episodes
+
+# 3. Fetch live ROI, SLA & FinOps summary
+curl -s -H "Authorization: Bearer $API_KEY" http://localhost:8080/v1/business/roi
+
+# 4. Update live governance guardrails (HITL mode, budget cap, Tier-3 token cap)
+curl -s -X PUT -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json"   -d '{"reasoning_memory_enabled":true,"reasoning_max_tokens":1200,"schema_verifier_enabled":true,"auto_repair_enabled":true,"hitl_mode":"external_writes","max_cost_usd_per_mission":2.5,"max_tokens_per_mission":200000,"sla_target_ms":15000,"human_baseline_minutes":12}'   http://localhost:8080/v1/business/config
+
+# 5. Inspect & resolve a pending HITL approval
+curl -s -H "Authorization: Bearer $API_KEY" "http://localhost:8080/v1/business/approvals?status=pending"
+curl -s -X POST -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json"   -d '{"decision":"approve","note":"Verified payload"}'   http://localhost:8080/v1/business/approvals/<APPROVAL_ID>/resolve
+
+# 6. Replay a failed webhook from the Dead-Letter Queue (DLQ)
+curl -s -X POST -H "Authorization: Bearer $API_KEY"   http://localhost:8080/v1/business/dlq/<DLQ_ID>/replay
+```
+
+---
+
 ## Building from Source & Security
 
 ```bash
