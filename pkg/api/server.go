@@ -21,7 +21,10 @@ import (
 	ichannels "github.com/Sterlites/RDxClaw/internal/channels"
 	"github.com/Sterlites/RDxClaw/pkg/agent"
 	"github.com/Sterlites/RDxClaw/pkg/bus"
+	"github.com/Sterlites/RDxClaw/pkg/business"
+	"github.com/Sterlites/RDxClaw/pkg/memory"
 	"github.com/Sterlites/RDxClaw/pkg/skills"
+	"github.com/Sterlites/RDxClaw/pkg/tools"
 )
 
 //go:embed web/*
@@ -42,6 +45,12 @@ type Server struct {
 	httpRequests    atomic.Uint64
 	pairingStore    *ichannels.PairingStore
 	channelStatusFn func() []ichannels.ChannelStatus
+	subsysOnce      sync.Once
+	episodicStore   *memory.EpisodicStore
+	skillFitness    *memory.SkillFitnessLedger
+	verifier        *business.Verifier
+	roiLedger       *business.ROILedger
+	webhookTool     *tools.EnterpriseWebhookTool
 }
 
 type sseEnvelope struct {
@@ -200,6 +209,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /v1/channels", s.handleChannelsStatus)
 	mux.HandleFunc("POST /v1/pairing/{code}/approve", s.handleApprovePairing)
 	mux.HandleFunc("POST /v1/pairing/{code}/reject", s.handleRejectPairing)
+	s.registerBusinessAndMemoryRoutes(mux)
 
 	// Apply middleware stack
 	var handler http.Handler = mux
@@ -577,15 +587,22 @@ func (s *Server) getWorkspaceStats() WorkspaceStats {
 }
 
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
+	s.ensureSubsystems()
 	allSkills := s.loader.ListSkills()
 	items := make([]SkillListItem, len(allSkills))
 	for i, skill := range allSkills {
-		items[i] = SkillListItem{
+		item := SkillListItem{
 			Name:         skill.Name,
 			Description:  skill.Description,
 			Source:       skill.Source,
 			Capabilities: skill.Capabilities,
 		}
+		if fit, ok := s.skillFitness.Get(skill.Name); ok {
+			item.FitnessScore = fit.FitnessScore
+			item.Invocations = fit.Invocations
+			item.AvgLatencyMs = fit.AvgLatencyMs
+		}
+		items[i] = item
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{

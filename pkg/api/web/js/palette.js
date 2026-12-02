@@ -27,6 +27,31 @@
                 }
             }
         }},
+        { id: 'nav-reasoning', text: 'OPEN REASONING MEMORY', type: 'NAV', action: () => document.querySelector('[data-target="reasoning"]').click() },
+        { id: 'nav-business', text: 'OPEN BUSINESS ROI & GOVERNANCE', type: 'NAV', action: () => document.querySelector('[data-target="business"]').click() },
+        { id: 'cmd-toggle-memory', text: 'TOGGLE REASONING MEMORY', type: 'CMD', action: () => {
+            const t = document.getElementById('memEnabledToggle');
+            if (t) { t.checked = !t.checked; saveBusinessConfig(); }
+        }},
+        { id: 'cmd-review-approvals', text: 'REVIEW PENDING APPROVALS', type: 'CMD', action: () => {
+            document.querySelector('[data-target="business"]').click();
+            loadApprovals();
+        }},
+        { id: 'cmd-replay-dlq', text: 'REPLAY ALL DLQ WEBHOOKS', type: 'CMD', action: async () => {
+            const d = await fetchJSON('/business/dlq');
+            if (d && d.entries) {
+                for (const item of d.entries) {
+                    await fetchJSON(`/business/dlq/${encodeURIComponent(item.id)}/replay`, { method: 'POST' });
+                }
+                showToast('DLQ_REPLAY_BATCH_COMPLETE', 'success');
+                loadDLQ();
+            }
+        }},
+        { id: 'cmd-prune-memory', text: 'PRUNE EPISODIC MEMORY (FAILED)', type: 'CMD', action: async () => {
+            const r = await fetchJSON('/memory/episodes/prune-failed', { method: 'POST' });
+            if (r) { showToast(`PRUNED_${r.pruned}_FAILED_EPISODES`, 'success'); loadReasoningMemory(); }
+        }},
+        { id: 'cmd-guardrails', text: 'CONFIGURE BUDGET GUARDRAILS', type: 'CMD', action: () => document.querySelector('[data-target="business"]').click() },
         { id: 'cmd-reload', text: 'RELOAD MISSION CONTROL', type: 'CMD', action: () => window.location.reload() }
     ];
 

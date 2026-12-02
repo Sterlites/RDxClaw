@@ -39,6 +39,12 @@
       <li class="nav-item" data-target="docs">
         <span class="glitch-hover" data-text="// MEMORY_DOCS">// MEMORY_DOCS</span>
       </li>
+      <li class="nav-item" data-target="reasoning">
+        <span class="glitch-hover" data-text="// REASONING_MEM">// REASONING_MEM</span>
+      </li>
+      <li class="nav-item" data-target="business">
+        <span class="glitch-hover" data-text="// BUSINESS_ROI">// BUSINESS_ROI</span>
+      </li>
       <li class="nav-item" data-target="sessions">
         <span class="glitch-hover" data-text="// MISSION_LOGS">// MISSION_LOGS</span>
       </li>
@@ -62,6 +68,10 @@
     </header>
 
     <div class="content-area">
+      <div id="hitlAlertBanner" style="display:none; margin-bottom:14px; padding:12px 16px; border:1px solid var(--matrix-lime); background:rgba(0,255,65,0.1); justify-content:space-between; align-items:center;">
+        <span id="hitlAlertText">// APPROVAL_REQUIRED: Pending high-risk action awaiting operator review.</span>
+        <button id="hitlAlertOpenBtn" class="btn-matrix btn-small">REVIEW_APPROVALS</button>
+      </div>
       
       <!-- Section: Dashboard -->
       <section id="dashboard" class="section active">
@@ -168,6 +178,9 @@
                   <div class="breakdown-item"><span>// LLM_INF</span><span id="lastLLM">--</span></div>
                   <div class="breakdown-item"><span>// TOOL_EXEC</span><span id="lastTools">--</span></div>
                   <div class="breakdown-item"><span>// RESP_PREP</span><span id="lastPrep">--</span></div>
+                  <div class="breakdown-item"><span>// EPISODIC_RECALL</span><span id="lastRecall">--</span></div>
+                  <div class="breakdown-item"><span>// VERIFIER_GATE</span><span id="lastVerifier">--</span></div>
+                  <div class="breakdown-item"><span>// TIER-1/2_CACHE</span><span id="cacheLockBadge" style="color:var(--matrix-lime);">LOCK: INTACT</span></div>
                 </div>
               </div>
               <div class="latency-group">
@@ -326,6 +339,105 @@
                         </div>
                     </div>
           </div>
+        </div>
+      </section>
+
+      <!-- Section: Reasoning Memory -->
+      <section id="reasoning" class="section">
+        <div class="card full-width" style="margin-bottom:16px;">
+          <div class="card-title">// EPISODIC_REASONING_MEMORY_CONTROLS</div>
+          <div style="display:flex; flex-wrap:wrap; gap:14px; align-items:center; margin-top:10px;">
+            <label style="display:flex; align-items:center; gap:6px;">
+              <input type="checkbox" id="memEnabledToggle" checked>
+              <span>EPISODIC_RECALL_ENABLED</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:8px;">
+              <span>TIER3_TOKEN_BUDGET:</span>
+              <input type="range" id="memTokenSlider" min="200" max="2400" step="100" value="1000">
+              <span id="memTokenVal">1000</span>
+            </label>
+            <input type="text" id="memSearchInput" placeholder="Search intent, tools, lessons..." style="min-width:220px; padding:6px;">
+            <select id="memOutcomeFilter" style="padding:6px;">
+              <option value="all">ALL OUTCOMES</option>
+              <option value="success">SUCCESS</option>
+              <option value="repaired">REPAIRED</option>
+              <option value="failed">FAILED</option>
+            </select>
+            <button id="memRefreshBtn" class="btn-matrix btn-small">SEARCH</button>
+            <button id="memPruneFailedBtn" class="btn-matrix btn-danger btn-small">PRUNE_FAILED</button>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:12px; padding-top:10px; border-top:1px solid rgba(0,255,65,0.15);">
+            <input type="text" id="newRuleIntent" placeholder="Task Intent / Rule Title" style="flex:1; min-width:180px; padding:6px;">
+            <input type="text" id="newRuleLesson" placeholder="Verified Corporate Rule / Lesson..." style="flex:2; min-width:260px; padding:6px;">
+            <label style="display:flex; align-items:center; gap:4px;"><input type="checkbox" id="newRulePinned" checked> PIN</label>
+            <button id="addCorporateRuleBtn" class="btn-matrix btn-small">+ ADD_CORPORATE_RULE</button>
+          </div>
+        </div>
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>Intent &amp; Tool Chain</th>
+                <th>Outcome</th>
+                <th>Verified Lesson</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="episodesTableBody">
+              <tr><td colspan="4" class="empty-state">No reasoning episodes recorded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section: Business Value & Governance Center -->
+      <section id="business" class="section">
+        <div class="grid" style="margin-bottom:16px;">
+          <div class="card"><div class="card-title">Est. Value Saved</div><div class="card-value" id="roiValueSaved">$0.00</div></div>
+          <div class="card"><div class="card-title">Token Cost (USD)</div><div class="card-value" id="roiTokenCost">$0.0000</div></div>
+          <div class="card"><div class="card-title">Cache Efficiency</div><div class="card-value" id="roiCacheEff">0%</div></div>
+          <div class="card"><div class="card-title">SLA Compliance</div><div class="card-value" id="roiSlaPct">100%</div></div>
+          <div class="card"><div class="card-title">Auto-Repairs</div><div class="card-value" id="roiAutoRepairs">0</div></div>
+          <div class="card"><div class="card-title">Quota Failovers</div><div class="card-value" id="roiFailovers">0</div></div>
+        </div>
+
+        <div class="card full-width" style="margin-bottom:16px;">
+          <div class="card-title">// LIVE_HITL_APPROVAL_QUEUE</div>
+          <div id="hitlApprovalsList" class="empty-state" style="margin-top:8px;">No pending high-risk tool approvals.</div>
+        </div>
+
+        <div class="card full-width" style="margin-bottom:16px;">
+          <div class="card-title">// GOVERNANCE_AND_BUDGET_GUARDRAILS</div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-top:10px;">
+            <label><input type="checkbox" id="cfgSchemaVerifier" checked> Deterministic Schema Verifier</label>
+            <label><input type="checkbox" id="cfgAutoRepair" checked> 1-Pass Auto-Repair</label>
+            <label>HITL Risk Mode:
+              <select id="cfgHitlMode" style="margin-left:6px; padding:4px;">
+                <option value="off">off</option>
+                <option value="external_writes" selected>external_writes</option>
+                <option value="strict">strict</option>
+              </select>
+            </label>
+            <label>Max Mission USD: <input type="number" step="0.1" id="cfgMaxCostUsd" value="2.50" style="width:90px; padding:4px;"></label>
+            <label>Max Mission Tokens: <input type="number" step="1000" id="cfgMaxTokens" value="200000" style="width:110px; padding:4px;"></label>
+            <label>SLA Target (ms): <input type="number" step="500" id="cfgSlaTargetMs" value="15000" style="width:100px; padding:4px;"></label>
+            <label>Human Baseline (min): <input type="number" step="1" id="cfgBaselineMin" value="12" style="width:80px; padding:4px;"></label>
+          </div>
+          <div style="margin-top:12px;">
+            <button id="saveBusinessCfgBtn" class="btn-matrix btn-small">SAVE_GUARDRAILS_LIVE</button>
+          </div>
+        </div>
+
+        <div class="card full-width">
+          <div class="card-title">// ENTERPRISE_WEBHOOK_TESTER &amp; DEAD_LETTER_QUEUE (DLQ)</div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
+            <input type="text" id="whTestUrl" placeholder="https://hooks.example.com/erp" style="flex:2; min-width:220px; padding:6px;">
+            <input type="text" id="whTestPayload" value='{"event":"rdxclaw_test"}' style="flex:2; min-width:200px; padding:6px;">
+            <button id="whDryRunBtn" class="btn-matrix btn-small">DRY_RUN_TEST</button>
+            <button id="whLiveSendBtn" class="btn-matrix btn-danger btn-small">LIVE_SEND</button>
+          </div>
+          <pre id="whTestOutput" style="margin-top:8px; font-size:0.75rem; color:var(--matrix-lime);"></pre>
+          <div id="dlqList" class="empty-state" style="margin-top:10px;">Dead-Letter Queue is empty.</div>
         </div>
       </section>
 

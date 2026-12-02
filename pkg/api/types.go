@@ -157,10 +157,13 @@ type SkillsStatus struct {
 
 // SkillListItem is used in the GET /v1/skills response.
 type SkillListItem struct {
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	Source       string `json:"source"`
-	Capabilities string `json:"capabilities,omitempty"`
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
+	Source       string  `json:"source"`
+	Capabilities string  `json:"capabilities,omitempty"`
+	FitnessScore float64 `json:"fitness_score,omitempty"`
+	Invocations  int64   `json:"invocations,omitempty"`
+	AvgLatencyMs float64 `json:"avg_latency_ms,omitempty"`
 }
 
 // --- File Explorer Types ---
