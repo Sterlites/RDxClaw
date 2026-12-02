@@ -48,15 +48,36 @@ func (f *FlexibleStringSlice) UnmarshalJSON(data []byte) error {
 }
 
 type Config struct {
-	Agents    AgentsConfig    `json:"agents"`
-	Channels  ChannelsConfig  `json:"channels"`
-	Providers ProvidersConfig `json:"providers"`
-	Gateway   GatewayConfig   `json:"gateway"`
-	API       APIConfig       `json:"api"`
-	Tools     ToolsConfig     `json:"tools"`
-	Heartbeat HeartbeatConfig `json:"heartbeat"`
-	Devices   DevicesConfig   `json:"devices"`
-	mu        sync.RWMutex
+	Agents          AgentsConfig          `json:"agents"`
+	Channels        ChannelsConfig        `json:"channels"`
+	Providers       ProvidersConfig       `json:"providers"`
+	Gateway         GatewayConfig         `json:"gateway"`
+	API             APIConfig             `json:"api"`
+	Tools           ToolsConfig           `json:"tools"`
+	Heartbeat       HeartbeatConfig       `json:"heartbeat"`
+	Devices         DevicesConfig         `json:"devices"`
+	ReasoningMemory ReasoningMemoryConfig `json:"reasoning_memory"`
+	BusinessEngine  BusinessEngineConfig  `json:"business_engine"`
+	mu              sync.RWMutex
+}
+
+type ReasoningMemoryConfig struct {
+	Enabled        bool `json:"enabled" env:"RDXCLAW_REASONING_MEMORY_ENABLED"`
+	MaxEntries     int  `json:"max_entries" env:"RDXCLAW_REASONING_MEMORY_MAX_ENTRIES"`
+	MaxTokensTier3 int  `json:"max_tokens_tier3" env:"RDXCLAW_REASONING_MEMORY_MAX_TOKENS"`
+	AsyncDistill   bool `json:"async_distill" env:"RDXCLAW_REASONING_MEMORY_ASYNC_DISTILL"`
+}
+
+type BusinessEngineConfig struct {
+	SchemaVerifierEnabled bool    `json:"schema_verifier_enabled" env:"RDXCLAW_BUSINESS_VERIFIER_ENABLED"`
+	AutoRepairEnabled     bool    `json:"auto_repair_enabled" env:"RDXCLAW_BUSINESS_AUTO_REPAIR_ENABLED"`
+	HITLMode              string  `json:"hitl_mode" env:"RDXCLAW_BUSINESS_HITL_MODE"` // off | external_writes | strict
+	MaxCostUSDPerMission  float64 `json:"max_cost_usd_per_mission" env:"RDXCLAW_BUSINESS_MAX_COST_USD"`
+	MaxTokensPerMission   int     `json:"max_tokens_per_mission" env:"RDXCLAW_BUSINESS_MAX_TOKENS"`
+	MaxSubAgentBudgetUSD  float64 `json:"max_subagent_budget_usd" env:"RDXCLAW_BUSINESS_MAX_SUBAGENT_USD"`
+	SLATargetMs           int64   `json:"sla_target_ms" env:"RDXCLAW_BUSINESS_SLA_TARGET_MS"`
+	HumanBaselineMinutes  float64 `json:"human_baseline_minutes" env:"RDXCLAW_BUSINESS_HUMAN_BASELINE_MIN"`
+	HumanHourlyRateUSD    float64 `json:"human_hourly_rate_usd" env:"RDXCLAW_BUSINESS_HUMAN_HOURLY_USD"`
 }
 
 type AgentsConfig struct {
@@ -280,6 +301,23 @@ func DefaultConfig() *Config {
 		Devices: DevicesConfig{
 			Enabled:    false,
 			MonitorUSB: true,
+		},
+		ReasoningMemory: ReasoningMemoryConfig{
+			Enabled:        true,
+			MaxEntries:     2048,
+			MaxTokensTier3: 1000,
+			AsyncDistill:   true,
+		},
+		BusinessEngine: BusinessEngineConfig{
+			SchemaVerifierEnabled: true,
+			AutoRepairEnabled:     true,
+			HITLMode:              "external_writes",
+			MaxCostUSDPerMission:  2.50,
+			MaxTokensPerMission:   200000,
+			MaxSubAgentBudgetUSD:  0.75,
+			SLATargetMs:           15000,
+			HumanBaselineMinutes:  12.0,
+			HumanHourlyRateUSD:    75.0,
 		},
 	}
 }
