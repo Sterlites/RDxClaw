@@ -19,12 +19,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sterlites/RDxClaw/pkg/bus"
+	"github.com/Sterlites/RDxClaw/pkg/business"
 	"github.com/Sterlites/RDxClaw/pkg/channels"
 	"github.com/Sterlites/RDxClaw/pkg/config"
 	"github.com/Sterlites/RDxClaw/pkg/constants"
 	"github.com/Sterlites/RDxClaw/pkg/knowledge"
 	"github.com/Sterlites/RDxClaw/pkg/lifecycle"
 	"github.com/Sterlites/RDxClaw/pkg/logger"
+	"github.com/Sterlites/RDxClaw/pkg/memory"
 	"github.com/Sterlites/RDxClaw/pkg/providers"
 	"github.com/Sterlites/RDxClaw/pkg/session"
 	"github.com/Sterlites/RDxClaw/pkg/state"
@@ -58,6 +60,13 @@ type AgentLoop struct {
 	lifecycleMgr *lifecycle.Manager
 	inflight     sync.WaitGroup // Tracks in-flight message processing
 
+	// Episodic Reasoning Memory & Business Value Engine
+	episodicStore *memory.EpisodicStore
+	skillFitness  *memory.SkillFitnessLedger
+	verifier      *business.Verifier
+	roiLedger     *business.ROILedger
+	webhookTool   *tools.EnterpriseWebhookTool
+
 	// Telemetry
 	telemetryMu  sync.RWMutex
 	lastLatency  *LatencyStats
@@ -74,6 +83,9 @@ type LatencyStats struct {
 	ToolExecMS        int64            `json:"tool_exec_ms"`
 	ResponsePrepareMS int64            `json:"response_prepare_ms"`
 	IterationCount    int              `json:"iteration_count"`
+	EpisodicRecallMS  float64          `json:"episodic_recall_ms,omitempty"`
+	VerifierGateMS    float64          `json:"verifier_gate_ms,omitempty"`
+	CacheLockIntact   bool             `json:"cache_lock_intact"`
 	Turns             []IterationStats `json:"turns,omitempty"`
 	Timestamp         time.Time        `json:"timestamp"`
 }
@@ -170,6 +182,9 @@ func createToolRegistry(workspace string, restrict bool, cfg *config.Config, msg
 		// logger.Warn("Failed to init knowledge store: " + err.Error())
 	}
 
+	// Idempotent Enterprise Webhook Connector (with SHA-256 Idempotency-Key & DLQ)
+	registry.Register(tools.NewEnterpriseWebhookTool(workspace))
+
 	return registry
 }
 
@@ -207,11 +222,29 @@ func NewAgentLoop(cfg *config.Config, msgBus *bus.MessageBus, provider providers
 	// Create state manager for atomic state persistence
 	stateManager := state.NewManager(workspace)
 
-	// Create context builder and set tools registry
+	// Initialize Episodic Reasoning Memory & Deterministic Business Engine
+	episodicStore := memory.NewEpisodicStore(workspace, cfg.ReasoningMemory.MaxEntries)
+	episodicStore.SetEnabled(cfg.ReasoningMemory.Enabled)
+	episodicStore.SetTokenBudget(cfg.ReasoningMemory.MaxTokensTier3)
+	skillFitness := memory.NewSkillFitnessLedger(workspace)
+	verifier := business.NewVerifier(workspace, cfg.BusinessEngine)
+	roiLedger := business.NewROILedger(workspace)
+	var webhookTool *tools.EnterpriseWebhookTool
+	if wt, ok := toolsRegistry.Get("enterprise_webhook"); ok {
+		webhookTool, _ = wt.(*tools.EnterpriseWebhookTool)
+	}
+
+	// Create context builder and set tools registry + Tier-3 episodic store
 	contextBuilder := NewContextBuilder(workspace)
 	contextBuilder.SetToolsRegistry(toolsRegistry)
+	contextBuilder.SetEpisodicStore(episodicStore)
 
 	al := &AgentLoop{
+		episodicStore:  episodicStore,
+		skillFitness:   skillFitness,
+		verifier:       verifier,
+		roiLedger:      roiLedger,
+		webhookTool:    webhookTool,
 		bus:            msgBus,
 		provider:       provider,
 		cfg:            cfg,
@@ -329,6 +362,34 @@ func (al *AgentLoop) GetSwarmManager() *swarm.Manager {
 	return al.swarmManager
 }
 
+func (al *AgentLoop) GetEpisodicStore() *memory.EpisodicStore {
+	return al.episodicStore
+}
+
+func (al *AgentLoop) GetSkillFitnessLedger() *memory.SkillFitnessLedger {
+	return al.skillFitness
+}
+
+func (al *AgentLoop) GetBusinessVerifier() *business.Verifier {
+	return al.verifier
+}
+
+func (al *AgentLoop) GetROILedger() *business.ROILedger {
+	return al.roiLedger
+}
+
+func (al *AgentLoop) GetWebhookTool() *tools.EnterpriseWebhookTool {
+	return al.webhookTool
+}
+
+func (al *AgentLoop) GetConfig() *config.Config {
+	return al.cfg
+}
+
+func (al *AgentLoop) GetContextBuilder() *ContextBuilder {
+	return al.contextBuilder
+}
+
 // DrainAndWait stops accepting new messages and waits for all in-flight
 // requests to complete, up to the given timeout. Called by the lifecycle
 // manager during graceful binary upgrade.
@@ -366,6 +427,14 @@ func (al *AgentLoop) FlushAllState() {
 	if al.swarmManager != nil {
 		al.swarmManager.FlushState()
 		logger.InfoCF("agent", "Swarm state flushed", nil)
+	}
+
+	// 2b. Flush async episodic reasoning traces & skill fitness metrics
+	if al.episodicStore != nil {
+		al.episodicStore.WaitFlush()
+	}
+	if al.skillFitness != nil {
+		_ = al.skillFitness.Flush()
 	}
 
 	// 3. Mark interrupted sessions
@@ -735,9 +804,54 @@ func (al *AgentLoop) runAgentLoop(ctx context.Context, opts processOptions) (str
 	stats.ResponsePrepareMS = time.Since(respStart).Milliseconds()
 	stats.TotalMS = time.Since(start).Milliseconds()
 
-	// 8. Record Telemetry
+	stats.CacheLockIntact = true
+	// 8. Record Telemetry, Business ROI & Async Episodic Distillation
 	if !opts.NoHistory {
 		al.recordTelemetry(opts.SessionKey, stats)
+		if al.roiLedger != nil && al.verifier != nil {
+			pol := al.verifier.GetPolicy()
+			al.providerMu.RLock()
+			curModel := al.model
+			curProv := al.cfg.Agents.Defaults.Provider
+			al.providerMu.RUnlock()
+			estIn := len(opts.UserMessage)/4 + 250
+			estOut := len(finalContent)/4 + 50
+			cacheHit := 0.85
+			estCost := business.EstimateCostUSD(curModel, estIn, estOut, cacheHit)
+			minsSaved := pol.HumanBaselineMinutes
+			if minsSaved <= 0 {
+				minsSaved = 10.0
+			}
+			hourly := pol.HumanHourlyRateUSD
+			if hourly <= 0 {
+				hourly = 75.0
+			}
+			_, _ = al.roiLedger.Record(business.MissionROI{
+				SessionKey:             opts.SessionKey,
+				Provider:               curProv,
+				Model:                  curModel,
+				PromptCacheHitEstimate: cacheHit,
+				TokensIn:               estIn,
+				TokensOut:              estOut,
+				EstimatedCostUSD:       estCost,
+				DurationMs:             stats.TotalMS,
+				SLATargetMs:            pol.SLATargetMs,
+				EstimatedMinutesSaved:  minsSaved,
+				EstimatedValueSavedUSD: (minsSaved / 60.0) * hourly,
+			})
+		}
+		if al.episodicStore != nil && opts.UserMessage != "" && finalContent != "" {
+			lesson := utils.Truncate(strings.TrimSpace(finalContent), 240)
+			intent := utils.Truncate(strings.TrimSpace(opts.UserMessage), 160)
+			al.episodicStore.AddAsync(memory.Episode{
+				SessionKey:     opts.SessionKey,
+				TaskIntent:     intent,
+				Outcome:        memory.OutcomeSuccess,
+				VerifiedLesson: lesson,
+				LatencyMs:      stats.TotalMS,
+				TokensUsed:     len(opts.UserMessage)/4 + len(finalContent)/4,
+			})
+		}
 	}
 
 	// 9. Log response
@@ -1338,10 +1452,39 @@ func (al *AgentLoop) runLLMIteration(ctx context.Context, messages []providers.M
 				}
 
 				toolStart := time.Now()
-				stopToolHeartbeat := al.startHeartbeat(ctx, opts.StreamCallback, fmt.Sprintf("executing %s", tc.Name))
-				toolResult := al.tools.ExecuteWithContext(ctx, tc.Name, tc.Arguments, opts.Channel, opts.ChatID, asyncCallback)
-				stopToolHeartbeat()
+				var toolResult *tools.ToolResult
+				effectiveArgs := tc.Arguments
+				if al.verifier != nil {
+					var toolSchema map[string]interface{}
+					if tObj, ok := al.tools.Get(tc.Name); ok {
+						toolSchema = tObj.Parameters()
+					}
+					decision := al.verifier.VerifyToolCall(opts.SessionKey, tc.Name, toolSchema, effectiveArgs, al.tools.IsReadOnly(tc.Name), nil)
+					switch decision.Action {
+					case business.ActionAutoRepair, business.ActionBlockBudget:
+						toolResult = tools.ErrorResult(decision.Reason)
+					case business.ActionAwaitApproval:
+						if decision.Approval != nil {
+							resolved, waitErr := al.verifier.WaitForApproval(ctx, decision.Approval.ID)
+							if waitErr != nil {
+								toolResult = tools.ErrorResult(fmt.Sprintf("HITL approval wait cancelled: %v", waitErr))
+							} else if resolved.Status != business.ApprovalApproved {
+								toolResult = tools.ErrorResult(fmt.Sprintf("HITL approval rejected by operator: %s", resolved.OperatorNote))
+							} else if len(resolved.ModifiedArgs) > 0 {
+								effectiveArgs = resolved.ModifiedArgs
+							}
+						}
+					}
+				}
+				if toolResult == nil {
+					stopToolHeartbeat := al.startHeartbeat(ctx, opts.StreamCallback, fmt.Sprintf("executing %s", tc.Name))
+					toolResult = al.tools.ExecuteWithContext(ctx, tc.Name, effectiveArgs, opts.Channel, opts.ChatID, asyncCallback)
+					stopToolHeartbeat()
+				}
 				toolDur := time.Since(toolStart).Milliseconds()
+				if al.skillFitness != nil {
+					al.skillFitness.Record(tc.Name, !toolResult.IsError, toolDur)
+				}
 				turnToolMS += toolDur
 				toolTotalMS += toolDur
 

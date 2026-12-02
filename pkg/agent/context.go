@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Sterlites/RDxClaw/pkg/logger"
+	"github.com/Sterlites/RDxClaw/pkg/memory"
 	"github.com/Sterlites/RDxClaw/pkg/providers"
 	"github.com/Sterlites/RDxClaw/pkg/skills"
 	"github.com/Sterlites/RDxClaw/pkg/tools"
@@ -18,6 +19,7 @@ type ContextBuilder struct {
 	workspace    string
 	skillsLoader *skills.SkillsLoader
 	memory       *MemoryStore
+	episodic     *memory.EpisodicStore
 	tools        *tools.ToolRegistry // Direct reference to tool registry
 }
 
@@ -48,25 +50,38 @@ func (cb *ContextBuilder) SetToolsRegistry(registry *tools.ToolRegistry) {
 	cb.tools = registry
 }
 
+// SetEpisodicStore attaches the bounded Tier-3 episodic reasoning store.
+func (cb *ContextBuilder) SetEpisodicStore(store *memory.EpisodicStore) {
+	cb.episodic = store
+}
+
+// BuildTier1And2Prefix returns the immutable Tier-1 + Tier-2 cacheable prefix.
+func (cb *ContextBuilder) BuildTier1And2Prefix() string {
+	return strings.Join([]string{cb.buildStableTier(), cb.buildContextTier()}, "\n\n---\n\n")
+}
+
 // BuildSystemPrompt implements the Hermes Agent 3-Tier Prompt Architecture:
 //   - Tier 1 (Stable): Identity, Core Operating Rules, Tool Operating Instructions, and SOUL.md.
 //     This immutable prefix stays identical across turns, maximizing LLM prompt/KV-cache reuse.
 //   - Tier 2 (Context): Workspace paths, OS/Runtime environment, AGENTS.md, and IDENTITY.md.
 //   - Tier 3 (Volatile): Dynamic Skills Index, Memory/Preferences, USER.md, Session details, and Timestamp.
 func (cb *ContextBuilder) BuildSystemPrompt() string {
-	parts := []string{}
+	prompt, _ := cb.BuildSystemPromptWithQuery("")
+	return prompt
+}
 
-	// ── Tier 1: Stable Tier (Cacheable Prefix) ──
-	parts = append(parts, cb.buildStableTier())
-
-	// ── Tier 2: Context Tier (Workspace & Project Architecture) ──
-	parts = append(parts, cb.buildContextTier())
-
-	// ── Tier 3: Volatile Tier (Dynamic Memory, Skills, Session & Time) ──
-	parts = append(parts, cb.buildVolatileTier())
-
-	// Join with "---" separator
-	return strings.Join(parts, "\n\n---\n\n")
+// BuildSystemPromptWithQuery assembles Tiers 1 -> 2 -> 3, injecting episodic recall strictly in Tier 3.
+func (cb *ContextBuilder) BuildSystemPromptWithQuery(query string) (string, float64) {
+	volatile, recallMS := cb.buildVolatileTierWithQuery(query)
+	parts := []string{
+		// ── Tier 1: Stable Tier (Cacheable Prefix) ──
+		cb.buildStableTier(),
+		// ── Tier 2: Context Tier (Workspace & Project Architecture) ──
+		cb.buildContextTier(),
+		// ── Tier 3: Volatile Tier (Dynamic Memory, Episodic Recall, Skills, Session & Time) ──
+		volatile,
+	}
+	return strings.Join(parts, "\n\n---\n\n"), recallMS
 }
 
 func (cb *ContextBuilder) buildToolsSection() string {
@@ -143,6 +158,11 @@ func (cb *ContextBuilder) buildContextTier() string {
 
 // buildVolatileTier builds dynamic memory, skills index, user profile, and runtime timestamp.
 func (cb *ContextBuilder) buildVolatileTier() string {
+	v, _ := cb.buildVolatileTierWithQuery("")
+	return v
+}
+
+func (cb *ContextBuilder) buildVolatileTierWithQuery(query string) (string, float64) {
 	var sections []string
 
 	// 1. Skills Index (Procedural Memory)
@@ -160,23 +180,33 @@ The following skills extend your capabilities. To execute or reference a skill, 
 		sections = append(sections, "## Memory\n\n"+memoryContext)
 	}
 
-	// 3. User profile (USER.md)
+	// 3. Episodic Reasoning Memory (strictly inside Tier 3 to preserve Tier 1 & 2 KV-cache lock)
+	var recallMS float64
+	if cb.episodic != nil && cb.episodic.IsEnabled() {
+		t0 := time.Now()
+		if block := cb.episodic.FormatForTier3(query, cb.episodic.TokenBudget()); block != "" {
+			sections = append(sections, block)
+		}
+		recallMS = float64(time.Since(t0).Microseconds()) / 1000.0
+	}
+
+	// 4. User profile (USER.md)
 	userPath := filepath.Join(cb.workspace, "USER.md")
 	if data, err := os.ReadFile(userPath); err == nil && len(data) > 0 { // #nosec G304
 		sections = append(sections, fmt.Sprintf("## USER.md\n\n%s", string(data)))
 	}
 
-	// 4. Current Time at the end of Volatile Tier (protects KV-cache of preceding tiers)
+	// 5. Current Time at the end of Volatile Tier (protects KV-cache of preceding tiers)
 	now := time.Now().Format("2006-01-02 15:04 (Monday)")
 	sections = append(sections, fmt.Sprintf("## Temporal Context\nCurrent Time: %s", now))
 
-	return strings.Join(sections, "\n\n")
+	return strings.Join(sections, "\n\n"), recallMS
 }
 
 func (cb *ContextBuilder) BuildMessages(history []providers.Message, summary string, currentMessage string, media []string, channel, chatID string) []providers.Message {
 	messages := []providers.Message{}
 
-	systemPrompt := cb.BuildSystemPrompt()
+	systemPrompt, _ := cb.BuildSystemPromptWithQuery(currentMessage)
 
 	// Add Current Session info if provided
 	if channel != "" && chatID != "" {
