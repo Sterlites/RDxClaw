@@ -115,6 +115,26 @@ func ClassifyFailure(err error) FailureClassification {
 
 	msg := strings.ToLower(err.Error())
 
+	// HTTP 413 Payload Too Large / TPM rate-limit exceeded (e.g., Groq 8000 TPM rate_limit_exceeded):
+	// Always rotatable so FailoverRouter immediately rotates to the next healthy provider/model.
+	if statusCode == http.StatusRequestEntityTooLarge ||
+		strings.Contains(msg, "status: 413") ||
+		strings.Contains(msg, "413 payload too large") ||
+		strings.Contains(msg, "413 request entity too large") ||
+		strings.Contains(msg, "rate_limit_exceeded") ||
+		strings.Contains(msg, "tokens per minute") {
+		cd := retryAfter
+		if cd <= 0 {
+			cd = 30 * time.Second
+		}
+		return FailureClassification{
+			Kind:              FailureRateLimit,
+			Rotatable:         true,
+			SuggestedCooldown: cd,
+			StatusCode:        statusCode,
+		}
+	}
+
 	// Context length overflow: only rotate if a fallback has a strictly larger ContextWindow
 	contextPatterns := []string{
 		"context_length_exceeded",

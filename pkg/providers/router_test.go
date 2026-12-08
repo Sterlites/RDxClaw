@@ -312,3 +312,46 @@ func TestParseFallbacksEnv_BaseURLsWithColonsAndJSON(t *testing.T) {
 	assert.Nil(t, ParseFallbacksEnv(""))
 	assert.Nil(t, ParseFallbacksEnv("   \t\n  "))
 }
+
+func TestFailoverRouter_HTTP413GroqTPMRateLimitRotatesToBackup(t *testing.T) {
+	groqCalls := 0
+	nvidiaCalls := 0
+
+	groqBody := `{"error":{"message":"Request too large for model ` + "`llama-3.3-70b-versatile`" + ` in organization ` + "`org_123`" + ` service tier ` + "`on_demand`" + ` on tokens per minute (TPM): Limit 8000, Requested 9450, please reduce your message size and try again.","type":"tokens","code":"rate_limit_exceeded"}}`
+
+	groqProv := &stubLLMProvider{handler: func(call int, model string) (*LLMResponse, error) {
+		groqCalls++
+		return nil, &APIError{
+			StatusCode: http.StatusRequestEntityTooLarge,
+			Body:       groqBody,
+			RetryAfter: 25 * time.Second,
+		}
+	}}
+	nvidiaProv := &stubLLMProvider{handler: func(call int, model string) (*LLMResponse, error) {
+		nvidiaCalls++
+		return &LLMResponse{Content: "recovered-on-nvidia", FinishReason: "stop"}, nil
+	}}
+
+	router, err := NewFailoverRouter([]*RouteEndpoint{
+		{ID: "primary:groq:1", ProviderName: "groq", Model: "llama-3.3-70b-versatile", Priority: 0, Provider: groqProv},
+		{ID: "fallback-1:nvidia:1", ProviderName: "nvidia", Model: "moonshotai/kimi-k2.5", Priority: 1, Provider: nvidiaProv},
+	}, RouterOptions{
+		Strategy:     "priority",
+		CooldownBase: 30 * time.Second,
+	})
+	require.NoError(t, err)
+
+	// Verify ClassifyFailure treats HTTP 413 Groq TPM error as rotatable FailureRateLimit
+	c := ClassifyFailure(&APIError{StatusCode: http.StatusRequestEntityTooLarge, Body: groqBody})
+	assert.Equal(t, FailureRateLimit, c.Kind)
+	assert.True(t, c.Rotatable)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, c.StatusCode)
+
+	// Execute Chat and verify automatic mid-turn failover to NVIDIA
+	resp, err := router.Chat(context.Background(), []Message{{Role: "user", Content: "summarize article"}}, nil, "llama-3.3-70b-versatile", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "recovered-on-nvidia", resp.Content)
+	assert.Equal(t, "nvidia", resp.Provider)
+	assert.Equal(t, 1, groqCalls)
+	assert.Equal(t, 1, nvidiaCalls)
+}

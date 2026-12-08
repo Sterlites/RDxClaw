@@ -1001,6 +1001,92 @@ let chatMessages = [
   }
 ];
 
+const MAX_TOOL_UI_PREVIEW = 2000;
+
+function formatByteSize(len) {
+  if (len >= 1024) {
+    const kb = len / 1024;
+    return kb >= 10 ? `${Math.round(kb)}KB` : `${kb.toFixed(1).replace(/\.0$/, '')}KB`;
+  }
+  return `${len}B`;
+}
+
+function classifyToolChunk(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  // 1. JSON tool output (e.g. web_fetch returning {url, status, extractor, length, text})
+  if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') {
+        let toolName = parsed.tool || parsed.name || 'tool_output';
+        let status = 'OK';
+        if (parsed.url && (parsed.extractor || parsed.text !== undefined)) {
+          toolName = 'web_fetch';
+          status = parsed.status ? `${parsed.status} ${parsed.status >= 200 && parsed.status < 300 ? 'OK' : 'ERR'}` : '200 OK';
+        } else if (parsed.error) {
+          status = 'ERROR';
+        } else if (typeof parsed.status === 'number') {
+          status = `${parsed.status} ${parsed.status >= 200 && parsed.status < 300 ? 'OK' : 'ERR'}`;
+        }
+        const preview = text.length > MAX_TOOL_UI_PREVIEW
+          ? text.slice(0, MAX_TOOL_UI_PREVIEW) + '\n... [truncated to 2,000 chars]'
+          : text;
+        return {
+          toolName: String(toolName),
+          status: String(status),
+          sizeLabel: formatByteSize(text.length),
+          preview
+        };
+      }
+    } catch (_) {
+      // Fall through to text heuristics
+    }
+  }
+
+  // 2. Explicit tool output prefixes (e.g., "Fetched from ...", "[tool: ...]", "Tool result: ...")
+  const fetchMatch = text.match(/^Fetched from\s+\S+/i);
+  const bracketMatch = text.match(/^\[(?:tool|tool_result):\s*([^\]\s]+)\]/i);
+  if (fetchMatch || bracketMatch || text.length > 600) {
+    let toolName = 'tool_output';
+    let status = 'OK';
+    if (fetchMatch) {
+      toolName = 'web_fetch';
+      status = '200 OK';
+    } else if (bracketMatch) {
+      toolName = bracketMatch[1];
+    }
+    if (/\b(error|failed|exception)\b/i.test(text.slice(0, 120))) {
+      status = 'ERROR';
+    }
+    const preview = text.length > MAX_TOOL_UI_PREVIEW
+      ? text.slice(0, MAX_TOOL_UI_PREVIEW) + '\n... [truncated to 2,000 chars]'
+      : text;
+    return {
+      toolName,
+      status,
+      sizeLabel: formatByteSize(text.length),
+      preview
+    };
+  }
+
+  return null;
+}
+
+function renderToolOutputsHTML(toolOutputs) {
+  if (!Array.isArray(toolOutputs) || toolOutputs.length === 0) return '';
+  return `<div class="tool-outputs-stack">${toolOutputs.map(t => `
+    <details class="tool-output-collapse">
+      <summary class="tool-output-summary">
+        <span class="tool-output-badge">TOOL</span>
+        <span class="tool-output-label">${escapeHTML(String(t.toolName))} (${escapeHTML(String(t.status))}, ${escapeHTML(String(t.sizeLabel))}) — click to expand</span>
+      </summary>
+      <pre class="tool-output-preview">${escapeHTML(String(t.preview || ''))}</pre>
+    </details>
+  `).join('')}</div>`;
+}
+
 function renderChat() {
   const containers = [
     document.getElementById('chatMessages'),
@@ -1018,13 +1104,19 @@ function renderChat() {
         const time = msg.timestamp ? new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
         const isLast = idx === chatMessages.length - 1;
         const isAgent = msg.role === 'assistant' || msg.role === 'agent';
+        const toolsHTML = isAgent ? renderToolOutputsHTML(msg.toolOutputs) : '';
+        const contentStr = String(msg.content || '');
+        const bubbleHTML = contentStr
+          ? `<div class="msg-bubble ${isLast && isAgent ? 'typing' : ''}">${escapeHTML(contentStr)}</div>`
+          : (toolsHTML ? '' : `<div class="msg-bubble ${isLast && isAgent ? 'typing' : ''}"></div>`);
         
         div.innerHTML = `
           <div class="msg-meta">
             <span class="msg-role">${isAgent ? '[ AGENT_UPLINK ]' : '[ COMMANDER ]'}</span>
             <span class="msg-time">${escapeHTML(time)}${msg.telemetry ? ` // LATENCY: ${escapeHTML(String(msg.telemetry))}ms` : ''}</span>
           </div>
-          <div class="msg-bubble ${isLast && isAgent ? 'typing' : ''}">${escapeHTML(String(msg.content || ''))}</div>
+          ${toolsHTML}
+          ${bubbleHTML}
         `;
         container.appendChild(div);
     });
@@ -1078,7 +1170,7 @@ async function sendMessage(source = 'main') {
     const reader = res.body.getReader();
     const decoder = new TextDecoder('utf-8');
     
-    const assistantMsg = { role: 'assistant', content: '', timestamp: new Date() };
+    const assistantMsg = { role: 'assistant', content: '', toolOutputs: [], timestamp: new Date() };
     chatMessages.push(assistantMsg);
     renderChat();
 
@@ -1116,13 +1208,11 @@ async function sendMessage(source = 'main') {
                       assistantMsg.content = msg.content;
                     }
                   } else {
-                    // Intermediate thought
-                    // Only append if it's different from what we already have, or just overwrite it if it's sending the cumulative thought
-                    // Wait, the API sends the full thought block from the agent loop intermediate step.
-                    // If multiple tools are called, it builds up. Our SSE chunk sends `response.Content` which is the FULL thought so far!
-                    // Wait, no. If iteration 1 has thought A, then iteration 2 has thought B.
-                    // Let's just append with a separator.
-                    if (assistantMsg.content && !assistantMsg.content.endsWith(msg.content)) {
+                    // Collapse raw/large intermediate tool outputs instead of flooding the terminal inline
+                    const toolChunk = classifyToolChunk(msg.content);
+                    if (toolChunk) {
+                      assistantMsg.toolOutputs.push(toolChunk);
+                    } else if (assistantMsg.content && !assistantMsg.content.endsWith(msg.content)) {
                       assistantMsg.content += '\n\n> ' + msg.content.replace(/\n/g, '\n> ');
                     } else if (!assistantMsg.content) {
                       assistantMsg.content = '> ' + msg.content.replace(/\n/g, '\n> ');

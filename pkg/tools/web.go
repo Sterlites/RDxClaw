@@ -275,9 +275,11 @@ type WebFetchTool struct {
 	AllowPrivateIPs bool // Only for testing; allows httptest localhost servers
 }
 
+const DefaultWebFetchMaxChars = 6000
+
 func NewWebFetchTool(maxChars int) *WebFetchTool {
 	if maxChars <= 0 {
-		maxChars = 50000
+		maxChars = DefaultWebFetchMaxChars
 	}
 	return &WebFetchTool{
 		maxChars: maxChars,
