@@ -272,3 +272,43 @@ func TestFailoverRouter_ConcurrentRaceSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestParseFallbacksEnv_BaseURLsWithColonsAndJSON(t *testing.T) {
+	// 1. Compact format with https:// base URLs (including port numbers) and multiple semicolon-separated entries
+	raw := "nvidia:moonshotai/kimi-k2.5:nvapi-111:https://integrate.api.nvidia.com/v1;" +
+		"groq:llama-3.3-70b-versatile:gsk_222:https://api.groq.com:443/openai/v1;" +
+		"openrouter:anthropic/claude-3.5-sonnet:sk-or-333"
+
+	parsed := ParseFallbacksEnv(raw)
+	require.Len(t, parsed, 3)
+
+	assert.Equal(t, "nvidia", parsed[0].Provider)
+	assert.Equal(t, "moonshotai/kimi-k2.5", parsed[0].Model)
+	assert.Equal(t, "nvapi-111", parsed[0].APIKey)
+	assert.Equal(t, "https://integrate.api.nvidia.com/v1", parsed[0].APIBase)
+	assert.Equal(t, 1, parsed[0].Priority)
+
+	assert.Equal(t, "groq", parsed[1].Provider)
+	assert.Equal(t, "llama-3.3-70b-versatile", parsed[1].Model)
+	assert.Equal(t, "gsk_222", parsed[1].APIKey)
+	assert.Equal(t, "https://api.groq.com:443/openai/v1", parsed[1].APIBase)
+	assert.Equal(t, 2, parsed[1].Priority)
+
+	assert.Equal(t, "openrouter", parsed[2].Provider)
+	assert.Equal(t, "anthropic/claude-3.5-sonnet", parsed[2].Model)
+	assert.Equal(t, "sk-or-333", parsed[2].APIKey)
+	assert.Equal(t, "", parsed[2].APIBase)
+	assert.Equal(t, 3, parsed[2].Priority)
+
+	// 2. JSON array format with https:// api_base
+	jsonRaw := `[{"provider":"nvidia","model":"kimi-k2.5","api_key":"nvapi-111","api_base":"https://integrate.api.nvidia.com/v1","priority":10,"context_window":131072}]`
+	parsedJSON := ParseFallbacksEnv(jsonRaw)
+	require.Len(t, parsedJSON, 1)
+	assert.Equal(t, "nvidia", parsedJSON[0].Provider)
+	assert.Equal(t, "https://integrate.api.nvidia.com/v1", parsedJSON[0].APIBase)
+	assert.Equal(t, 131072, parsedJSON[0].ContextWindow)
+
+	// 3. Empty / whitespace-only input returns nil (backward-compatible single-provider mode)
+	assert.Nil(t, ParseFallbacksEnv(""))
+	assert.Nil(t, ParseFallbacksEnv("   \t\n  "))
+}
