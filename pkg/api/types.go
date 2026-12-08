@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/Sterlites/RDxClaw/pkg/agent"
+	"github.com/Sterlites/RDxClaw/pkg/providers"
 	"github.com/Sterlites/RDxClaw/pkg/session"
 	"time"
 )
@@ -99,18 +100,19 @@ type WebhookEvent struct {
 
 // StatusResponse contains the server health and agent status.
 type StatusResponse struct {
-	Status       string                 `json:"status"`
-	Version      string                 `json:"version"`
-	Uptime       string                 `json:"uptime"`
-	StartedAt    time.Time              `json:"started_at"`
-	Agent        AgentStatus            `json:"agent"`
-	Skills       SkillsStatus           `json:"skills"`
-	ActiveAgents int                    `json:"active_agents"`
-	RecentEvents []ActivityEvent        `json:"recent_events,omitempty"`
-	Cron         map[string]interface{} `json:"cron,omitempty"`
-	System       SystemStats            `json:"system"`
-	Workspace    WorkspaceStats         `json:"workspace"`
-	Telemetry    *TelemetryInfo         `json:"telemetry,omitempty"`
+	Status       string                    `json:"status"`
+	Version      string                    `json:"version"`
+	Uptime       string                    `json:"uptime"`
+	StartedAt    time.Time                 `json:"started_at"`
+	Agent        AgentStatus               `json:"agent"`
+	Skills       SkillsStatus              `json:"skills"`
+	ActiveAgents int                       `json:"active_agents"`
+	RecentEvents []ActivityEvent           `json:"recent_events,omitempty"`
+	Cron         map[string]interface{}    `json:"cron,omitempty"`
+	System       SystemStats               `json:"system"`
+	Workspace    WorkspaceStats            `json:"workspace"`
+	Telemetry    *TelemetryInfo            `json:"telemetry,omitempty"`
+	Routing      *providers.RouterSnapshot `json:"routing,omitempty"`
 }
 
 type TelemetryInfo struct {

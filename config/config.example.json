@@ -6,7 +6,32 @@
       "model": "gpt-4o",
       "max_tokens": 8192,
       "temperature": 0.7,
-      "max_tool_iterations": 20
+      "max_tool_iterations": 20,
+      "routing": {
+        "strategy": "priority",
+        "cooldown_base_sec": 30,
+        "cooldown_max_sec": 600,
+        "auth_cooldown_sec": 1800,
+        "circuit_breaker_threshold": 3
+      },
+      "fallbacks": [
+        {
+          "name": "groq-primary",
+          "provider": "groq",
+          "model": "llama-3.3-70b-versatile",
+          "priority": 10,
+          "weight": 1,
+          "context_window": 131072
+        },
+        {
+          "name": "openrouter-backup",
+          "provider": "openrouter",
+          "model": "anthropic/claude-3.5-sonnet",
+          "priority": 20,
+          "weight": 1,
+          "context_window": 200000
+        }
+      ]
     }
   },
   "channels": {
@@ -45,30 +70,37 @@
   "providers": {
     "anthropic": {
       "api_key": "",
+      "api_keys": [],
       "api_base": ""
     },
     "openai": {
       "api_key": "",
+      "api_keys": [],
       "api_base": ""
     },
     "openrouter": {
       "api_key": "sk-or-v1-xxx",
+      "api_keys": [],
       "api_base": ""
     },
     "groq": {
       "api_key": "gsk_xxx",
+      "api_keys": [],
       "api_base": ""
     },
     "gemini": {
       "api_key": "",
+      "api_keys": [],
       "api_base": ""
     },
     "vllm": {
       "api_key": "",
+      "api_keys": [],
       "api_base": ""
     },
     "nvidia": {
       "api_key": "nvapi-xxx",
+      "api_keys": [],
       "api_base": "",
       "proxy": "http://127.0.0.1:7890"
     },

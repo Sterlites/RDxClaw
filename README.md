@@ -199,6 +199,7 @@ Protected endpoints require `Authorization: Bearer <RDXCLAW_SERVER_API_KEY>` (co
 | `POST /v1/pairing/{code}/approve` & `/reject` | Required | Approve or reject a 6-digit pairing request from Mission Control. |
 | `POST /v1/chat/completions` | Required | OpenAI-compatible chat endpoint (streaming & non-streaming). |
 | `GET /v1/events` | Required | Live SSE stream for status, telemetry, and activity events. |
+| `GET /v1/providers/routing` | Required | Live multi-provider routing pool health, cooldowns, circuit breaker states, and failover history (keys masked). |
 | `GET /v1/agents` & `DELETE /v1/agents/{id}` | Required | List or terminate background swarm sub-agents. |
 | `GET /v1/files`, `/v1/files/content`, `POST /v1/files/save` | Required | Sandboxed workspace file explorer and editor. |
 
@@ -260,6 +261,22 @@ curl -s -X POST -H "Authorization: Bearer $API_KEY" -H "Content-Type: applicatio
 
 # 6. Replay a failed webhook from the Dead-Letter Queue (DLQ)
 curl -s -X POST -H "Authorization: Bearer $API_KEY"   http://localhost:8080/v1/business/dlq/<DLQ_ID>/replay
+```
+
+---
+
+## Multi-Provider Routing & Automatic Failover
+
+RDxClaw includes a zero-bloat **Multi-Provider Failover Router** (`pkg/providers/router.go`) designed for mixed free-tier and hosted LLM pools (NVIDIA, Groq, OpenRouter, Gemini, OpenAI, Anthropic, Ollama). When a provider or API key hits a rate limit, quota wall, outage, or revoked key mid-task, RDxClaw rotates to the next healthy endpoint **inside active tool-calling loops** without dropping conversation state or tool results.
+
+- **Multi-Provider & Multi-Key Pools:** Configure multiple keys per provider (`providers.<name>.api_keys` or `RDXCLAW_PROVIDERS_<NAME>_API_KEYS`), ordered `agents.defaults.fallbacks` (with `priority`, `weight`, and `context_window`), or the compact `RDXCLAW_FALLBACKS` environment variable (`provider:model:key[:base];...` or JSON array). Single-provider setups remain 100% backward-compatible with zero wrapper overhead.
+- **Intelligent Error Classification:** Rotates automatically on `429` rate limits, quota/credit exhaustion, `5xx`/timeout/network errors, `401/403` auth errors, and `404` model/endpoint mismatches. Fails fast on caller cancellation (`context.Canceled`) and `400` malformed requests; on `context_length_exceeded`, rotates **only** when another healthy fallback declares a strictly larger `context_window`.
+- **Cooldowns, Circuit Breaking & Recovery Probes:** Honors upstream `Retry-After` headers (seconds or HTTP-date), applies capped exponential backoff (`cooldown_base_sec` → `cooldown_max_sec`), opens a circuit breaker on repeated consecutive failures or auth errors (`auth_cooldown_sec`), and automatically promotes endpoints to `half_open` recovery probes once cooldown windows expire.
+- **Mission Control & API Observability:** Inspect pool health, cooldown timers, masked key fingerprints, and recent failover events via `GET /v1/providers/routing` or `GET /v1/status`, and stream live `PROVIDER_FAILOVER` events over `GET /v1/events` SSE (raw API keys are never exposed).
+
+```bash
+# Inspect live provider health, active endpoint, cooldowns & failover history
+curl -s -H "Authorization: Bearer $API_KEY" http://localhost:8080/v1/providers/routing
 ```
 
 ---

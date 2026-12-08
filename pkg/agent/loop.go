@@ -390,6 +390,52 @@ func (al *AgentLoop) GetContextBuilder() *ContextBuilder {
 	return al.contextBuilder
 }
 
+// GetProviderRoutingSnapshot returns secret-free live provider routing health and failover telemetry.
+func (al *AgentLoop) GetProviderRoutingSnapshot() *providers.RouterSnapshot {
+	al.providerMu.RLock()
+	p := al.provider
+	curModel := al.model
+	curProv := ""
+	if al.cfg != nil {
+		curProv = al.cfg.Agents.Defaults.Provider
+	}
+	al.providerMu.RUnlock()
+
+	if router, ok := p.(*providers.FailoverRouter); ok {
+		snap := router.Snapshot()
+		return &snap
+	}
+	if curProv == "" {
+		curProv = "default"
+	}
+	return &providers.RouterSnapshot{
+		Strategy:         "single",
+		ActiveEndpointID: "primary:" + curProv + ":1",
+		ActiveProvider:   curProv,
+		ActiveModel:      curModel,
+		TotalEndpoints:   1,
+		HealthyEndpoints: 1,
+		Endpoints: []providers.EndpointStatus{
+			{
+				ID:       "primary:" + curProv + ":1",
+				Provider: curProv,
+				Model:    curModel,
+				State:    providers.StateHealthy,
+			},
+		},
+	}
+}
+
+// SetProviderFailoverHook wires a callback invoked whenever the FailoverRouter rotates endpoints.
+func (al *AgentLoop) SetProviderFailoverHook(cb func(providers.FailoverEvent)) {
+	al.providerMu.RLock()
+	p := al.provider
+	al.providerMu.RUnlock()
+	if router, ok := p.(*providers.FailoverRouter); ok {
+		router.SetFailoverCallback(cb)
+	}
+}
+
 // DrainAndWait stops accepting new messages and waits for all in-flight
 // requests to complete, up to the given timeout. Called by the lifecycle
 // manager during graceful binary upgrade.
@@ -1699,8 +1745,14 @@ func (al *AgentLoop) forceCompression(sessionKey string) {
 func (al *AgentLoop) GetStartupInfo() map[string]interface{} {
 	info := make(map[string]interface{})
 	al.providerMu.RLock()
-	info["model"] = al.model
+	model := al.model
+	if router, ok := al.provider.(*providers.FailoverRouter); ok {
+		if _, activeModel := router.ActiveInfo(); activeModel != "" {
+			model = activeModel
+		}
+	}
 	al.providerMu.RUnlock()
+	info["model"] = model
 
 	// Tools info
 	tools := al.tools.List()
