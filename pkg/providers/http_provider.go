@@ -114,7 +114,11 @@ func (p *HTTPProvider) Chat(ctx context.Context, messages []Message, tools []Too
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API request failed:\n  Status: %d\n  Body:   %s", resp.StatusCode, string(body))
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Body:       string(body),
+			RetryAfter: ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		}
 	}
 
 	return p.parseResponse(body)
@@ -226,7 +230,18 @@ func createCodexAuthProvider() (LLMProvider, error) {
 	return NewCodexProviderWithTokenSource(cred.AccessToken, cred.AccountID, createCodexTokenSource()), nil
 }
 
+// CreateProvider creates either a single LLMProvider (when only one provider/key is configured,
+// preserving exact concrete types for legacy callers) or a transparent *FailoverRouter when
+// multiple API keys, fallbacks, or RDXCLAW_FALLBACKS are configured.
 func CreateProvider(cfg *config.Config) (LLMProvider, error) {
+	endpoints, err := buildRoutingEndpoints(cfg)
+	if err == nil && len(endpoints) > 1 {
+		return NewFailoverRouter(endpoints, defaultRouterOptions(cfg.Agents.Defaults.Routing))
+	}
+	return createSingleProvider(cfg)
+}
+
+func createSingleProvider(cfg *config.Config) (LLMProvider, error) {
 	model := cfg.Agents.Defaults.Model
 	providerName := strings.ToLower(cfg.Agents.Defaults.Provider)
 
@@ -430,4 +445,217 @@ func CreateProvider(cfg *config.Config) (LLMProvider, error) {
 	}
 
 	return NewHTTPProvider(apiKey, apiBase, proxy, cfg.Agents.Defaults.Timeout), nil
+}
+
+func collectProviderKeys(pc config.ProviderConfig) []string {
+	seen := make(map[string]struct{}, len(pc.APIKeys)+1)
+	var out []string
+	add := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	add(pc.APIKey)
+	for _, k := range pc.APIKeys {
+		for _, part := range strings.Split(k, ",") {
+			add(part)
+		}
+	}
+	return out
+}
+
+func providerConfigForName(cfg *config.Config, name string) config.ProviderConfig {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "openai", "gpt":
+		return cfg.Providers.OpenAI
+	case "anthropic", "claude":
+		return cfg.Providers.Anthropic
+	case "gemini", "google":
+		return cfg.Providers.Gemini
+	case "groq", "grok":
+		return cfg.Providers.Groq
+	case "openrouter":
+		return cfg.Providers.OpenRouter
+	case "nvidia":
+		return cfg.Providers.Nvidia
+	case "deepseek":
+		return cfg.Providers.DeepSeek
+	case "vllm":
+		return cfg.Providers.VLLM
+	case "ollama":
+		return cfg.Providers.Ollama
+	case "shengsuanyun":
+		return cfg.Providers.ShengSuanYun
+	default:
+		return config.ProviderConfig{}
+	}
+}
+
+func buildConfigForEndpoint(base *config.Config, providerName, model, apiKey, apiBase string) *config.Config {
+	raw, _ := json.Marshal(base)
+	var clone config.Config
+	_ = json.Unmarshal(raw, &clone)
+	clone.Agents.Defaults.Provider = providerName
+	if model != "" {
+		clone.Agents.Defaults.Model = model
+	}
+	clone.Agents.Defaults.Fallbacks = nil
+
+	var target *config.ProviderConfig
+	switch strings.ToLower(strings.TrimSpace(providerName)) {
+	case "openai", "gpt":
+		target = &clone.Providers.OpenAI
+	case "anthropic", "claude":
+		target = &clone.Providers.Anthropic
+	case "gemini", "google":
+		target = &clone.Providers.Gemini
+	case "groq", "grok":
+		target = &clone.Providers.Groq
+	case "openrouter":
+		target = &clone.Providers.OpenRouter
+	case "nvidia":
+		target = &clone.Providers.Nvidia
+	case "deepseek":
+		target = &clone.Providers.DeepSeek
+	case "vllm":
+		target = &clone.Providers.VLLM
+	case "ollama":
+		target = &clone.Providers.Ollama
+	case "shengsuanyun":
+		target = &clone.Providers.ShengSuanYun
+	}
+	if target != nil {
+		if apiKey != "" {
+			target.APIKey = apiKey
+		}
+		if apiBase != "" {
+			target.APIBase = apiBase
+		}
+	}
+	return &clone
+}
+
+func buildRoutingEndpoints(cfg *config.Config) ([]*RouteEndpoint, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("config is nil")
+	}
+
+	var endpoints []*RouteEndpoint
+	primaryProv := strings.ToLower(strings.TrimSpace(cfg.Agents.Defaults.Provider))
+	primaryModel := cfg.Agents.Defaults.Model
+
+	// 1. Primary provider (supports multiple keys in providers.<name>.api_keys)
+	if primaryProv != "" {
+		pc := providerConfigForName(cfg, primaryProv)
+		keys := collectProviderKeys(pc)
+		if len(keys) == 0 {
+			keys = []string{""}
+		}
+		for idx, k := range keys {
+			eCfg := buildConfigForEndpoint(cfg, primaryProv, primaryModel, k, pc.APIBase)
+			p, err := createSingleProvider(eCfg)
+			if err != nil {
+				continue
+			}
+			id := fmt.Sprintf("primary:%s:%d", primaryProv, idx+1)
+			endpoints = append(endpoints, &RouteEndpoint{
+				ID:           id,
+				ProviderName: primaryProv,
+				Model:        primaryModel,
+				APIBase:      pc.APIBase,
+				KeyMasked:    MaskAPIKey(k),
+				Priority:     0,
+				Weight:       10,
+				Provider:     p,
+			})
+		}
+	} else {
+		// Auto-detected primary provider
+		if p, err := createSingleProvider(cfg); err == nil {
+			endpoints = append(endpoints, &RouteEndpoint{
+				ID:           "primary:auto:1",
+				ProviderName: "auto",
+				Model:        primaryModel,
+				KeyMasked:    MaskAPIKey(cfg.GetAPIKey()),
+				Priority:     0,
+				Weight:       10,
+				Provider:     p,
+			})
+		}
+	}
+
+	// 2. Configured fallbacks from config.json + optional RDXCLAW_FALLBACKS env var
+	allFallbacks := make([]config.FallbackConfig, 0, len(cfg.Agents.Defaults.Fallbacks))
+	allFallbacks = append(allFallbacks, cfg.Agents.Defaults.Fallbacks...)
+	if envFBs := ParseFallbacksEnv(cfg.Agents.Defaults.Routing.FallbacksEnv); len(envFBs) > 0 {
+		allFallbacks = append(allFallbacks, envFBs...)
+	}
+
+	for i, fb := range allFallbacks {
+		if fb.Enabled != nil && !*fb.Enabled {
+			continue
+		}
+		fbProv := strings.ToLower(strings.TrimSpace(fb.Provider))
+		if fbProv == "" {
+			continue
+		}
+		pc := providerConfigForName(cfg, fbProv)
+		mergedPC := config.ProviderConfig{
+			APIKey:  fb.APIKey,
+			APIKeys: fb.APIKeys,
+			APIBase: fb.APIBase,
+		}
+		if mergedPC.APIKey == "" && len(mergedPC.APIKeys) == 0 {
+			mergedPC.APIKey = pc.APIKey
+			mergedPC.APIKeys = pc.APIKeys
+		}
+		if mergedPC.APIBase == "" {
+			mergedPC.APIBase = pc.APIBase
+		}
+
+		keys := collectProviderKeys(mergedPC)
+		if len(keys) == 0 {
+			keys = []string{""}
+		}
+		prio := fb.Priority
+		if prio <= 0 {
+			prio = i + 1
+		}
+		weight := fb.Weight
+		if weight <= 0 {
+			weight = 1
+		}
+
+		for kIdx, k := range keys {
+			eCfg := buildConfigForEndpoint(cfg, fbProv, fb.Model, k, mergedPC.APIBase)
+			p, err := createSingleProvider(eCfg)
+			if err != nil {
+				continue
+			}
+			name := fb.Name
+			if name == "" {
+				name = fmt.Sprintf("fallback-%d:%s:%d", i+1, fbProv, kIdx+1)
+			} else if len(keys) > 1 {
+				name = fmt.Sprintf("%s:%d", name, kIdx+1)
+			}
+			endpoints = append(endpoints, &RouteEndpoint{
+				ID:            name,
+				ProviderName:  fbProv,
+				Model:         fb.Model,
+				APIBase:       mergedPC.APIBase,
+				KeyMasked:     MaskAPIKey(k),
+				Priority:      prio,
+				Weight:        weight,
+				ContextWindow: fb.ContextWindow,
+				Provider:      p,
+			})
+		}
+	}
+
+	return endpoints, nil
 }

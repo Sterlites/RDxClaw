@@ -21,6 +21,8 @@ type LLMResponse struct {
 	FinishReason string     `json:"finish_reason"`
 	Usage        *UsageInfo `json:"usage,omitempty"`
 	DurationMS   int        `json:"duration_ms,omitempty"`
+	Provider     string     `json:"provider,omitempty"`
+	Model        string     `json:"model,omitempty"`
 }
 
 type UsageInfo struct {

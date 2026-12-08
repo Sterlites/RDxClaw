@@ -85,10 +85,25 @@ type AgentsConfig struct {
 }
 
 type FallbackConfig struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	APIKey   string `json:"api_key,omitempty"`
-	APIBase  string `json:"api_base,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	Provider      string   `json:"provider"`
+	Model         string   `json:"model"`
+	APIKey        string   `json:"api_key,omitempty"`
+	APIKeys       []string `json:"api_keys,omitempty"`
+	APIBase       string   `json:"api_base,omitempty"`
+	Priority      int      `json:"priority,omitempty"`
+	Weight        int      `json:"weight,omitempty"`
+	ContextWindow int      `json:"context_window,omitempty"`
+	Enabled       *bool    `json:"enabled,omitempty"`
+}
+
+type RoutingConfig struct {
+	Strategy                string `json:"strategy,omitempty" env:"RDXCLAW_ROUTING_STRATEGY"` // priority | round_robin | weighted
+	CooldownBaseSec         int    `json:"cooldown_base_sec,omitempty" env:"RDXCLAW_ROUTING_COOLDOWN_BASE_SEC"`
+	CooldownMaxSec          int    `json:"cooldown_max_sec,omitempty" env:"RDXCLAW_ROUTING_COOLDOWN_MAX_SEC"`
+	AuthCooldownSec         int    `json:"auth_cooldown_sec,omitempty" env:"RDXCLAW_ROUTING_AUTH_COOLDOWN_SEC"`
+	CircuitBreakerThreshold int    `json:"circuit_breaker_threshold,omitempty" env:"RDXCLAW_ROUTING_CB_THRESHOLD"`
+	FallbacksEnv            string `json:"-" env:"RDXCLAW_FALLBACKS"`
 }
 
 type AgentDefaults struct {
@@ -97,6 +112,7 @@ type AgentDefaults struct {
 	Provider            string           `json:"provider" env:"RDXCLAW_PROVIDER"`
 	Model               string           `json:"model" env:"RDXCLAW_MODEL"`
 	Fallbacks           []FallbackConfig `json:"fallbacks,omitempty"`
+	Routing             RoutingConfig    `json:"routing,omitempty"`
 	MaxTokens           int              `json:"max_tokens" env:"RDXCLAW_MAX_TOKENS"`
 	Temperature         float64          `json:"temperature" env:"RDXCLAW_TEMPERATURE"`
 	MaxToolIterations   int              `json:"max_tool_iterations" env:"RDXCLAW_MAX_TOOL_ITERATIONS"`
@@ -172,11 +188,12 @@ type ProvidersConfig struct {
 }
 
 type ProviderConfig struct {
-	APIKey      string `json:"api_key" env:"API_KEY"`
-	APIBase     string `json:"api_base" env:"API_BASE"`
-	Proxy       string `json:"proxy,omitempty" env:"PROXY"`
-	AuthMethod  string `json:"auth_method,omitempty" env:"AUTH_METHOD"`
-	ConnectMode string `json:"connect_mode,omitempty" env:"CONNECT_MODE"` //only for Github Copilot, `stdio` or `grpc`
+	APIKey      string   `json:"api_key" env:"API_KEY"`
+	APIKeys     []string `json:"api_keys,omitempty" env:"API_KEYS"`
+	APIBase     string   `json:"api_base" env:"API_BASE"`
+	Proxy       string   `json:"proxy,omitempty" env:"PROXY"`
+	AuthMethod  string   `json:"auth_method,omitempty" env:"AUTH_METHOD"`
+	ConnectMode string   `json:"connect_mode,omitempty" env:"CONNECT_MODE"` //only for Github Copilot, `stdio` or `grpc`
 }
 
 type GatewayConfig struct {

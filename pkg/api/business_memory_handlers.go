@@ -11,6 +11,7 @@ import (
 	"github.com/Sterlites/RDxClaw/pkg/business"
 	"github.com/Sterlites/RDxClaw/pkg/config"
 	"github.com/Sterlites/RDxClaw/pkg/memory"
+	"github.com/Sterlites/RDxClaw/pkg/providers"
 	"github.com/Sterlites/RDxClaw/pkg/tools"
 )
 
@@ -56,6 +57,12 @@ func (s *Server) ensureSubsystems() {
 		s.verifier.SetEventCallback(func(eventType string, data interface{}) {
 			s.broadcast(eventType, data)
 		})
+		if s.agentLoop != nil {
+			s.agentLoop.SetProviderFailoverHook(func(evt providers.FailoverEvent) {
+				s.broadcast("PROVIDER_FAILOVER", evt)
+				s.recordEvent("providers", "warning", fmt.Sprintf("Failover %s -> %s (%s)", evt.FromID, evt.ToID, evt.Reason))
+			})
+		}
 	})
 }
 
@@ -77,6 +84,7 @@ func (s *Server) registerBusinessAndMemoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/business/dlq/{id}/replay", s.handleReplayDLQ)
 	mux.HandleFunc("DELETE /v1/business/dlq/{id}", s.handleDeleteDLQ)
 	mux.HandleFunc("POST /v1/business/webhook/test", s.handleTestWebhook)
+	mux.HandleFunc("GET /v1/providers/routing", s.handleProviderRouting)
 }
 
 // --- Reasoning Memory Handlers ---
@@ -320,4 +328,16 @@ func (s *Server) handleTestWebhook(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"result":  res.ForLLM,
 	})
+}
+
+func (s *Server) handleProviderRouting(w http.ResponseWriter, r *http.Request) {
+	s.ensureSubsystems()
+	if s.agentLoop == nil {
+		writeJSON(w, http.StatusOK, providers.RouterSnapshot{
+			Strategy:  "uninitialized",
+			Endpoints: []providers.EndpointStatus{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.agentLoop.GetProviderRoutingSnapshot())
 }

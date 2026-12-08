@@ -559,6 +559,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			SessionAverages: sessAvg,
 			OverallAverages: overallAvg,
 		},
+		Routing: s.agentLoop.GetProviderRoutingSnapshot(),
 	})
 }
 
