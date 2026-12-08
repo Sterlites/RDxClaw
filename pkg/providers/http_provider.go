@@ -51,6 +51,24 @@ func NewHTTPProvider(apiKey, apiBase, proxy string, timeoutSeconds int) *HTTPPro
 	}
 }
 
+// APIBase returns the normalized base URL configured on this HTTPProvider.
+func (p *HTTPProvider) APIBase() string {
+	return p.apiBase
+}
+
+func resolvedAPIBase(p LLMProvider, fallback string) string {
+	if hp, ok := p.(*HTTPProvider); ok && hp.apiBase != "" {
+		return hp.apiBase
+	}
+	return strings.TrimRight(strings.TrimSpace(fallback), "/")
+}
+
+// ResolveEndpoints resolves all configured primary and fallback LLM endpoints
+// using the exact same rules as CreateProvider.
+func ResolveEndpoints(cfg *config.Config) ([]*RouteEndpoint, error) {
+	return buildRoutingEndpoints(cfg)
+}
+
 func (p *HTTPProvider) Chat(ctx context.Context, messages []Message, tools []ToolDefinition, model string, options map[string]interface{}) (*LLMResponse, error) {
 	if p.apiBase == "" {
 		return nil, fmt.Errorf("API base not configured")
@@ -567,7 +585,7 @@ func buildRoutingEndpoints(cfg *config.Config) ([]*RouteEndpoint, error) {
 				ID:           id,
 				ProviderName: primaryProv,
 				Model:        primaryModel,
-				APIBase:      pc.APIBase,
+				APIBase:      resolvedAPIBase(p, pc.APIBase),
 				KeyMasked:    MaskAPIKey(k),
 				Priority:     0,
 				Weight:       10,
@@ -581,6 +599,7 @@ func buildRoutingEndpoints(cfg *config.Config) ([]*RouteEndpoint, error) {
 				ID:           "primary:auto:1",
 				ProviderName: "auto",
 				Model:        primaryModel,
+				APIBase:      resolvedAPIBase(p, ""),
 				KeyMasked:    MaskAPIKey(cfg.GetAPIKey()),
 				Priority:     0,
 				Weight:       10,
@@ -647,7 +666,7 @@ func buildRoutingEndpoints(cfg *config.Config) ([]*RouteEndpoint, error) {
 				ID:            name,
 				ProviderName:  fbProv,
 				Model:         fb.Model,
-				APIBase:       mergedPC.APIBase,
+				APIBase:       resolvedAPIBase(p, mergedPC.APIBase),
 				KeyMasked:     MaskAPIKey(k),
 				Priority:      prio,
 				Weight:        weight,

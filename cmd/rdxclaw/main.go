@@ -149,6 +149,8 @@ func main() {
 		serverCmd()
 	case "status":
 		statusCmd()
+	case "doctor":
+		doctorCmd()
 	case "migrate":
 		migrateCmd()
 	case "auth":
@@ -227,6 +229,7 @@ func printHelp() {
 	fmt.Println("  gateway     Start rdxclaw gateway")
 	fmt.Println("  server      Start rdxclaw headless API server")
 	fmt.Println("  status      Show rdxclaw status")
+	fmt.Println("  doctor      Run config diagnostics & live LLM provider preflight (--live, --strict)")
 	fmt.Println("  cron        Manage scheduled tasks")
 	fmt.Println("  migrate     Migrate from a previous installation  to rdxclaw")
 	fmt.Println("  skills      Manage skills (install, list, remove)")

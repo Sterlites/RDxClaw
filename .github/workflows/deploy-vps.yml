@@ -74,6 +74,16 @@ jobs:
           chmod +x build/${{ env.BINARY_NAME }}
           echo "✅ Binary ready: $(du -sh build/${{ env.BINARY_NAME }} | cut -f1)"
 
+      - name: Pre-Deploy Live Provider Preflight
+        env:
+          RDXCLAW_PROVIDER: ${{ secrets.RDXCLAW_PROVIDER }}
+          RDXCLAW_API_KEY: ${{ secrets.RDXCLAW_API_KEY }}
+          RDXCLAW_MODEL: ${{ secrets.RDXCLAW_MODEL }}
+          RDXCLAW_FALLBACKS: ${{ secrets.RDXCLAW_FALLBACKS }}
+        run: |
+          echo "🩺 Running live LLM provider preflight..."
+          ./build/${{ env.BINARY_NAME }} doctor --live
+
       - name: SCP Binary to VPS
         uses: appleboy/scp-action@v1
         with:
@@ -111,8 +121,11 @@ jobs:
           envs: RDXCLAW_PROVIDER,RDXCLAW_API_KEY,RDXCLAW_MODEL,RDXCLAW_SERVER_API_KEY,RDXCLAW_FALLBACKS
           script: |
             set -e
-            # Write env file from CI secrets
+            # Back up existing env file for atomic rollback before writing new CI secrets
             mkdir -p ~/.rdxclaw
+            if [ -f ~/.rdxclaw/env ]; then
+              cp -p ~/.rdxclaw/env ~/.rdxclaw/env.bak
+            fi
             cat > ~/.rdxclaw/env << ENVEOF
             RDXCLAW_PROVIDER=$RDXCLAW_PROVIDER
             RDXCLAW_API_KEY=$RDXCLAW_API_KEY
