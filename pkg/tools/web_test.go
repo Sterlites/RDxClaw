@@ -262,3 +262,31 @@ func TestWebTool_WebFetch_MissingDomain(t *testing.T) {
 		t.Errorf("Expected domain error message, got ForLLM: %s", result.ForLLM)
 	}
 }
+
+func TestWebTool_WebFetch_DefaultMaxCharsIs6000(t *testing.T) {
+	longText := strings.Repeat("a", 12000)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(longText))
+	}))
+	defer server.Close()
+
+	tool := NewWebFetchTool(0)
+	tool.AllowPrivateIPs = true
+	if tool.maxChars != DefaultWebFetchMaxChars || DefaultWebFetchMaxChars != 6000 {
+		t.Fatalf("expected DefaultWebFetchMaxChars=6000, got %d (tool.maxChars=%d)", DefaultWebFetchMaxChars, tool.maxChars)
+	}
+
+	res := tool.Execute(context.Background(), map[string]interface{}{"url": server.URL})
+	if res.IsError {
+		t.Fatalf("unexpected error: %s", res.ForLLM)
+	}
+	if !strings.Contains(res.ForLLM, "truncated: true") {
+		t.Fatalf("expected truncated: true in ForLLM")
+	}
+	// Extracted body should be capped at 6000 chars (+ short header)
+	if len(res.ForLLM) > 6200 {
+		t.Fatalf("expected ForLLM length <= 6200, got %d", len(res.ForLLM))
+	}
+}
