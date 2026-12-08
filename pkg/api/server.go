@@ -23,6 +23,7 @@ import (
 	"github.com/Sterlites/RDxClaw/pkg/bus"
 	"github.com/Sterlites/RDxClaw/pkg/business"
 	"github.com/Sterlites/RDxClaw/pkg/config"
+	"github.com/Sterlites/RDxClaw/pkg/mcp"
 	"github.com/Sterlites/RDxClaw/pkg/memory"
 	"github.com/Sterlites/RDxClaw/pkg/skills"
 	"github.com/Sterlites/RDxClaw/pkg/tools"
@@ -222,6 +223,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("POST /v1/webhooks/", s.handleWebhook) // catch-all for webhook paths
 	mux.HandleFunc("POST /v1/hooks/{trigger_id}", s.handleInboundHook)
 	mux.HandleFunc("GET /v1/hooks", s.handleListHooks)
+	mux.HandleFunc("GET /v1/mcp", s.handleMCPStatus)
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("GET /v1/skills", s.handleListSkills)
 	mux.HandleFunc("GET /v1/agents", s.handleListAgents)
@@ -1415,4 +1417,15 @@ func (s *Server) handleListHooks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.triggerMgr.Snapshot())
+}
+
+func (s *Server) handleMCPStatus(w http.ResponseWriter, r *http.Request) {
+	if s.agentLoop == nil {
+		writeJSON(w, http.StatusOK, mcp.Snapshot{
+			Enabled: false,
+			Servers: []mcp.ServerStatus{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.agentLoop.GetMCPSnapshot())
 }

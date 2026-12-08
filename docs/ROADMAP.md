@@ -13,7 +13,7 @@ Connect RDxClaw to external business systems and structured workflows without he
 - **Inbound Event Triggers (Webhooks)** — *Implemented (`pkg/triggers`, `POST /v1/hooks/{trigger_id}`)*
   - Opt-in HTTP webhook triggers with constant-time HMAC-SHA256 signature verification (compatible with GitHub, Stripe, Sentry, Jira, and custom apps) or bearer-token fallback, payload size caps, and per-trigger rate limits.
   - Each event runs asynchronously (`202 Accepted`) inside an isolated persisted session (`SessionManager`) protected by RDxClaw's Schema Verifier, HITL Approval Gate, Budget Caps, and Multi-Provider Failover.
-- **Native Pure-Go MCP Client** — *Planned*
+- **Native Pure-Go MCP Client** — *Implemented (`pkg/mcp`, `GET /v1/mcp`)*
   - Zero-CGO Model Context Protocol client supporting both local `stdio` and remote HTTP/SSE MCP servers, registering discovered tools directly into RDxClaw's concurrent tool registry with read-only vs. mutating classification.
 - **Deterministic SOP Playbooks** — *Planned*
   - Declarative Markdown/YAML Standard Operating Procedures that constrain multi-step business runs to explicit stages, typed input/output schemas, and resumable checkpoints.

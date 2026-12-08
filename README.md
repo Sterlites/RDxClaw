@@ -202,6 +202,7 @@ Protected endpoints require `Authorization: Bearer <RDXCLAW_SERVER_API_KEY>` (co
 | `GET /v1/providers/routing` | Required | Live multi-provider routing pool health, cooldowns, circuit breaker states, and failover history (keys masked). |
 | `POST /v1/hooks/{trigger_id}` | HMAC / Bearer | Opt-in inbound webhook trigger executing in an isolated session (`202 Accepted`). |
 | `GET /v1/hooks` | Required | Secret-free list of configured inbound triggers and recent run telemetry. |
+| `GET /v1/mcp` | Required | Secret-free status of configured MCP servers, connection health, and discovered tools. |
 | `GET /v1/agents` & `DELETE /v1/agents/{id}` | Required | List or terminate background swarm sub-agents. |
 | `GET /v1/files`, `/v1/files/content`, `POST /v1/files/save` | Required | Sandboxed workspace file explorer and editor. |
 
@@ -322,7 +323,7 @@ Want to share your skill with the community? Check out **[`CONTRIBUTING.md`](CON
 
 RDxClaw is evolving along a modular, strictly opt-in 3-phase Enterprise Roadmap while preserving **<10 MB idle RAM**, **pure Go (`CGO_ENABLED=0`)**, and single-binary simplicity:
 
-- **Phase 1 — Connectivity & Event-Driven Work:** Opt-in **Inbound Event Triggers (`POST /v1/hooks/{trigger_id}`)** *(implemented)*, Native Pure-Go MCP Client, and Deterministic SOP Playbooks.
+- **Phase 1 — Connectivity & Event-Driven Work:** Opt-in **Inbound Event Triggers (`POST /v1/hooks/{trigger_id}`)** *(implemented)*, **Native Pure-Go MCP Client (`pkg/mcp`, `GET /v1/mcp`)** *(implemented)*, and Deterministic SOP Playbooks.
 - **Phase 2 — Enterprise Trust & Governance:** Multi-User RBAC & Scoped Tokens, Outbound PII/Secret Redaction (DLP), and Tamper-Evident Audit Trails.
 - **Phase 3 — Autonomous Digital Workforce:** Pure-Go Wasm Sandboxed Execution (`wazero`), Role-Based Swarm Digital Employees, and Live Knowledge Connectors.
 
