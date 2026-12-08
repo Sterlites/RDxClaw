@@ -59,6 +59,7 @@ type Config struct {
 	ReasoningMemory ReasoningMemoryConfig `json:"reasoning_memory"`
 	BusinessEngine  BusinessEngineConfig  `json:"business_engine"`
 	Triggers        []TriggerConfig       `json:"triggers,omitempty"`
+	MCPServers      []MCPServerConfig     `json:"mcp_servers,omitempty"`
 	mu              sync.RWMutex
 }
 
@@ -95,6 +96,21 @@ type TriggerConfig struct {
 	SessionPrefix   string `json:"session_prefix,omitempty"`
 	MaxPayloadBytes int64  `json:"max_payload_bytes,omitempty"`
 	RateLimitPerMin int    `json:"rate_limit_per_min,omitempty"`
+}
+
+// MCPServerConfig defines an opt-in Model Context Protocol (MCP) server connection.
+type MCPServerConfig struct {
+	Name       string            `json:"name"`
+	Enabled    bool              `json:"enabled"`
+	Transport  string            `json:"transport"` // "stdio" | "http"
+	Command    string            `json:"command,omitempty"`
+	Args       []string          `json:"args,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty"`
+	AllowTools []string          `json:"allow_tools,omitempty"`
+	DenyTools  []string          `json:"deny_tools,omitempty"`
 }
 
 type AgentsConfig struct {

@@ -395,6 +395,9 @@ func evaluateHITLRisk(mode, toolName string, args map[string]interface{}) (bool,
 		if toolName == "enterprise_webhook" {
 			return true, "high", "outbound enterprise_webhook call requires operator approval"
 		}
+		if strings.HasPrefix(toolName, "mcp_") {
+			return true, "high", fmt.Sprintf("external MCP tool %s requires operator approval", toolName)
+		}
 		if toolName == "exec" {
 			cmd, _ := args["command"].(string)
 			lower := strings.ToLower(cmd)

@@ -140,5 +140,30 @@
       "max_payload_bytes": 262144,
       "rate_limit_per_min": 30
     }
+  ],
+  "mcp_servers": [
+    {
+      "name": "github",
+      "enabled": false,
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "CHANGE_ME"
+      },
+      "timeout_sec": 30,
+      "allow_tools": [],
+      "deny_tools": []
+    },
+    {
+      "name": "linear",
+      "enabled": false,
+      "transport": "http",
+      "url": "https://mcp.linear.app/sse",
+      "headers": {
+        "Authorization": "Bearer CHANGE_ME"
+      },
+      "timeout_sec": 30
+    }
   ]
 }

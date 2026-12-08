@@ -26,6 +26,7 @@ import (
 	"github.com/Sterlites/RDxClaw/pkg/knowledge"
 	"github.com/Sterlites/RDxClaw/pkg/lifecycle"
 	"github.com/Sterlites/RDxClaw/pkg/logger"
+	"github.com/Sterlites/RDxClaw/pkg/mcp"
 	"github.com/Sterlites/RDxClaw/pkg/memory"
 	"github.com/Sterlites/RDxClaw/pkg/providers"
 	"github.com/Sterlites/RDxClaw/pkg/session"
@@ -66,6 +67,7 @@ type AgentLoop struct {
 	verifier      *business.Verifier
 	roiLedger     *business.ROILedger
 	webhookTool   *tools.EnterpriseWebhookTool
+	mcpManager    *mcp.Manager
 
 	// Telemetry
 	telemetryMu  sync.RWMutex
@@ -234,6 +236,19 @@ func NewAgentLoop(cfg *config.Config, msgBus *bus.MessageBus, provider providers
 		webhookTool, _ = wt.(*tools.EnterpriseWebhookTool)
 	}
 
+	// Opt-in Native Pure-Go MCP Client (zero overhead when mcp_servers is empty)
+	var mcpMgr *mcp.Manager
+	if len(cfg.MCPServers) > 0 {
+		mcpMgr = mcp.NewManager(cfg.MCPServers)
+		connectCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		mcpMgr.ConnectAll(connectCtx)
+		cancel()
+		if count := mcpMgr.RegisterTools(toolsRegistry); count > 0 {
+			mcpMgr.RegisterTools(subagentTools)
+			logger.InfoCF("mcp", "Registered MCP tools", map[string]interface{}{"count": count})
+		}
+	}
+
 	// Create context builder and set tools registry + Tier-3 episodic store
 	contextBuilder := NewContextBuilder(workspace)
 	contextBuilder.SetToolsRegistry(toolsRegistry)
@@ -245,6 +260,7 @@ func NewAgentLoop(cfg *config.Config, msgBus *bus.MessageBus, provider providers
 		verifier:       verifier,
 		roiLedger:      roiLedger,
 		webhookTool:    webhookTool,
+		mcpManager:     mcpMgr,
 		bus:            msgBus,
 		provider:       provider,
 		cfg:            cfg,
@@ -335,6 +351,21 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 
 func (al *AgentLoop) Stop() {
 	al.running.Store(false)
+	if al.mcpManager != nil {
+		al.mcpManager.Close()
+	}
+}
+
+// GetMCPSnapshot returns secret-free MCP server health & discovered tool telemetry.
+func (al *AgentLoop) GetMCPSnapshot() *mcp.Snapshot {
+	if al.mcpManager == nil {
+		return &mcp.Snapshot{
+			Enabled: false,
+			Servers: []mcp.ServerStatus{},
+		}
+	}
+	snap := al.mcpManager.Snapshot()
+	return &snap
 }
 
 func (al *AgentLoop) IsRunning() bool {
