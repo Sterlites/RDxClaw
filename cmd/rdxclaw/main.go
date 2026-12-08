@@ -1017,6 +1017,7 @@ func serverCmd() {
 		APIKey:      cfg.API.APIKey,
 		RateLimit:   cfg.API.RateLimit,
 		CORSOrigins: cfg.API.CORSOrigins,
+		Triggers:    cfg.Triggers,
 	}
 
 	srv := api.NewServer(agentLoop, msgBus, skillsLoader, workspace, serverConfig)

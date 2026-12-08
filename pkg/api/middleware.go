@@ -24,6 +24,7 @@ func AuthMiddleware(apiKey string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Public endpoints that don't require auth
 		if r.URL.Path == "/v1/status" || r.URL.Path == "/health" || r.URL.Path == "/healthz" || r.URL.Path == "/ready" ||
+			(r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/v1/hooks/")) ||
 			r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/css/") || strings.HasPrefix(r.URL.Path, "/js/") {
 			next.ServeHTTP(w, r)
 			return

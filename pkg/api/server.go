@@ -22,9 +22,11 @@ import (
 	"github.com/Sterlites/RDxClaw/pkg/agent"
 	"github.com/Sterlites/RDxClaw/pkg/bus"
 	"github.com/Sterlites/RDxClaw/pkg/business"
+	"github.com/Sterlites/RDxClaw/pkg/config"
 	"github.com/Sterlites/RDxClaw/pkg/memory"
 	"github.com/Sterlites/RDxClaw/pkg/skills"
 	"github.com/Sterlites/RDxClaw/pkg/tools"
+	"github.com/Sterlites/RDxClaw/pkg/triggers"
 )
 
 //go:embed web/*
@@ -51,6 +53,7 @@ type Server struct {
 	verifier        *business.Verifier
 	roiLedger       *business.ROILedger
 	webhookTool     *tools.EnterpriseWebhookTool
+	triggerMgr      *triggers.Manager
 }
 
 type sseEnvelope struct {
@@ -71,6 +74,7 @@ type ServerConfig struct {
 	APIKey      string
 	RateLimit   int // requests per minute (0 = unlimited)
 	CORSOrigins []string
+	Triggers    []config.TriggerConfig
 }
 
 // NewServer creates a new API server instance.
@@ -87,6 +91,32 @@ func NewServer(agentLoop *agent.AgentLoop, msgBus *bus.MessageBus, loader *skill
 		clients:   make(map[chan string]bool),
 	}
 	s.recordEvent("system", "success", "RDxClaw Mission Control initialized")
+	s.triggerMgr = triggers.NewManager(cfg.Triggers, triggers.Options{
+		ServerAPIKey: cfg.APIKey,
+		Runner: func(ctx context.Context, sessionKey, channel, chatID, prompt string) (string, error) {
+			if s.agentLoop == nil {
+				return "", fmt.Errorf("agent loop unavailable")
+			}
+			return s.agentLoop.ProcessDirectWithChannel(ctx, prompt, sessionKey, channel, chatID)
+		},
+		SessionRegistrar: func(sessionKey, title string) error {
+			if s.agentLoop == nil || s.agentLoop.GetSessionManager() == nil {
+				return nil
+			}
+			_, err := s.agentLoop.GetSessionManager().CreateSession(sessionKey, title)
+			return err
+		},
+		Observer: func(run triggers.TriggerRun) {
+			statusType := "info"
+			if run.Status == "completed" {
+				statusType = "success"
+			} else if run.Status == "failed" {
+				statusType = "error"
+			}
+			s.recordEvent("trigger", statusType, fmt.Sprintf("Hook %s -> %s (session %s)", run.TriggerID, run.Status, run.SessionKey))
+			s.broadcast("TRIGGER_EVENT", run)
+		},
+	})
 	return s
 }
 
@@ -190,6 +220,8 @@ func (s *Server) Start() error {
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletion)
 	mux.HandleFunc("POST /v1/skills/{skill}/execute", s.handleSkillExecute)
 	mux.HandleFunc("POST /v1/webhooks/", s.handleWebhook) // catch-all for webhook paths
+	mux.HandleFunc("POST /v1/hooks/{trigger_id}", s.handleInboundHook)
+	mux.HandleFunc("GET /v1/hooks", s.handleListHooks)
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("GET /v1/skills", s.handleListSkills)
 	mux.HandleFunc("GET /v1/agents", s.handleListAgents)
@@ -1363,4 +1395,24 @@ func (s *Server) handleRejectPairing(w http.ResponseWriter, r *http.Request) {
 		"rejected": true,
 		"code":     code,
 	})
+}
+
+func (s *Server) handleInboundHook(w http.ResponseWriter, r *http.Request) {
+	if s.triggerMgr == nil {
+		writeError(w, http.StatusNotFound, "trigger_not_found", "inbound triggers not configured")
+		return
+	}
+	s.triggerMgr.HandleHTTP(w, r, r.PathValue("trigger_id"))
+}
+
+func (s *Server) handleListHooks(w http.ResponseWriter, r *http.Request) {
+	if s.triggerMgr == nil {
+		writeJSON(w, http.StatusOK, triggers.Snapshot{
+			Enabled:    false,
+			Triggers:   []triggers.TriggerSummary{},
+			RecentRuns: []triggers.TriggerRun{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.triggerMgr.Snapshot())
 }

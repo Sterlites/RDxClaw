@@ -200,6 +200,8 @@ Protected endpoints require `Authorization: Bearer <RDXCLAW_SERVER_API_KEY>` (co
 | `POST /v1/chat/completions` | Required | OpenAI-compatible chat endpoint (streaming & non-streaming). |
 | `GET /v1/events` | Required | Live SSE stream for status, telemetry, and activity events. |
 | `GET /v1/providers/routing` | Required | Live multi-provider routing pool health, cooldowns, circuit breaker states, and failover history (keys masked). |
+| `POST /v1/hooks/{trigger_id}` | HMAC / Bearer | Opt-in inbound webhook trigger executing in an isolated session (`202 Accepted`). |
+| `GET /v1/hooks` | Required | Secret-free list of configured inbound triggers and recent run telemetry. |
 | `GET /v1/agents` & `DELETE /v1/agents/{id}` | Required | List or terminate background swarm sub-agents. |
 | `GET /v1/files`, `/v1/files/content`, `POST /v1/files/save` | Required | Sandboxed workspace file explorer and editor. |
 
@@ -313,6 +315,18 @@ description: Summarize new PRs, issues, and star growth every morning at 9am.
 ```
 
 Want to share your skill with the community? Check out **[`CONTRIBUTING.md`](CONTRIBUTING.md)** or submit it via our **Skill App Submission** issue template!
+
+---
+
+## Enterprise Roadmap & Upcoming Milestones
+
+RDxClaw is evolving along a modular, strictly opt-in 3-phase Enterprise Roadmap while preserving **<10 MB idle RAM**, **pure Go (`CGO_ENABLED=0`)**, and single-binary simplicity:
+
+- **Phase 1 — Connectivity & Event-Driven Work:** Opt-in **Inbound Event Triggers (`POST /v1/hooks/{trigger_id}`)** *(implemented)*, Native Pure-Go MCP Client, and Deterministic SOP Playbooks.
+- **Phase 2 — Enterprise Trust & Governance:** Multi-User RBAC & Scoped Tokens, Outbound PII/Secret Redaction (DLP), and Tamper-Evident Audit Trails.
+- **Phase 3 — Autonomous Digital Workforce:** Pure-Go Wasm Sandboxed Execution (`wazero`), Role-Based Swarm Digital Employees, and Live Knowledge Connectors.
+
+See **[`docs/ROADMAP.md`](docs/ROADMAP.md)** for full milestone details and design invariants.
 
 ---
 

@@ -58,6 +58,7 @@ type Config struct {
 	Devices         DevicesConfig         `json:"devices"`
 	ReasoningMemory ReasoningMemoryConfig `json:"reasoning_memory"`
 	BusinessEngine  BusinessEngineConfig  `json:"business_engine"`
+	Triggers        []TriggerConfig       `json:"triggers,omitempty"`
 	mu              sync.RWMutex
 }
 
@@ -78,6 +79,22 @@ type BusinessEngineConfig struct {
 	SLATargetMs           int64   `json:"sla_target_ms" env:"RDXCLAW_BUSINESS_SLA_TARGET_MS"`
 	HumanBaselineMinutes  float64 `json:"human_baseline_minutes" env:"RDXCLAW_BUSINESS_HUMAN_BASELINE_MIN"`
 	HumanHourlyRateUSD    float64 `json:"human_hourly_rate_usd" env:"RDXCLAW_BUSINESS_HUMAN_HOURLY_USD"`
+}
+
+// TriggerConfig defines an opt-in inbound HTTP webhook trigger (POST /v1/hooks/{id}).
+type TriggerConfig struct {
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	Enabled         bool   `json:"enabled"`
+	Secret          string `json:"secret,omitempty"`
+	BearerToken     string `json:"bearer_token,omitempty"`
+	SignatureHeader string `json:"signature_header,omitempty"`
+	PromptTemplate  string `json:"prompt_template,omitempty"`
+	Skill           string `json:"skill,omitempty"`
+	Channel         string `json:"channel,omitempty"`
+	SessionPrefix   string `json:"session_prefix,omitempty"`
+	MaxPayloadBytes int64  `json:"max_payload_bytes,omitempty"`
+	RateLimitPerMin int    `json:"rate_limit_per_min,omitempty"`
 }
 
 type AgentsConfig struct {

@@ -251,6 +251,21 @@ function initEventSource() {
     }
   });
 
+  eventSource.addEventListener('TRIGGER_EVENT', (e) => {
+    try {
+      const payload = JSON.parse(e.data);
+      const run = payload.data || {};
+      const status = String(run.status || 'accepted');
+      const tone = status === 'failed' ? 'error' : 'success';
+      showToast(`HOOK ${run.trigger_id || 'event'}: ${status.toUpperCase()} (${run.session_key || ''})`, tone);
+      const active = document.querySelector('.section.active');
+      if (active && active.id === 'chat') loadChatSessions();
+      if (active && active.id === 'sessions') loadSessions();
+    } catch (err) {
+      console.error("Failed to parse TRIGGER_EVENT:", err);
+    }
+  });
+
   eventSource.addEventListener('activity', (e) => {
     try {
       const payload = JSON.parse(e.data);
