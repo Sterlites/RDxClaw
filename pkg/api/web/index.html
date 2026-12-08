@@ -61,6 +61,9 @@
         <button id="authBtn" class="btn-icon" title="API KEY_MGMT">
           <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
         </button>
+        <button id="topbarProviderBadge" class="status-badge topbar-provider-pill" title="Click to view Live Provider Routing &amp; Failover Health">
+          <span class="status-dot" id="topbarProviderDot"></span> <span id="topbarProviderText">LLM: --</span>
+        </button>
         <div class="status-badge">
           <span class="status-dot"></span> AGENTS_ONLINE: <span id="onlineCounter">0</span>
         </div>
@@ -225,6 +228,40 @@
         </div>
 
         <div class="dashboard-secondary">
+          <div class="card full-width" id="providerRoutingCard" style="margin-bottom: 16px;">
+            <div class="card-title" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+              <span>// LLM_PROVIDER_ROUTING &amp; FAILOVER_HEALTH</span>
+              <button id="refreshRoutingBtn" class="btn-matrix btn-small">REFRESH_POOL</button>
+            </div>
+            <div class="routing-summary-bar" id="routingSummaryBar">
+              <div class="routing-stat"><span>ACTIVE:</span> <strong id="routingActiveVal">--</strong></div>
+              <div class="routing-stat"><span>STRATEGY:</span> <strong id="routingStrategyVal">--</strong></div>
+              <div class="routing-stat"><span>HEALTHY_POOL:</span> <strong id="routingHealthyVal">--</strong></div>
+              <div class="routing-stat"><span>FAILOVERS:</span> <strong id="routingFailoversVal">0</strong></div>
+            </div>
+            <div class="table-container" style="margin-top:10px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Endpoint</th>
+                    <th>Provider / Model</th>
+                    <th>Key (Masked)</th>
+                    <th>Health State</th>
+                    <th>Req / Fail</th>
+                    <th>Last Error</th>
+                  </tr>
+                </thead>
+                <tbody id="routingEndpointsBody">
+                  <tr><td colspan="6" class="empty-state">Loading provider routing telemetry...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div style="margin-top:12px;">
+              <div style="font-size:0.8rem; color:var(--matrix-dim); margin-bottom:6px;">// RECENT_FAILOVER_EVENTS</div>
+              <div id="routingFailoversList" class="failover-feed empty-state">No failovers recorded — primary endpoint healthy.</div>
+            </div>
+          </div>
+
           <div class="card full-width" id="channelsCard" style="margin-bottom: 16px;">
             <div class="card-title">
               // MESSAGING_CHANNELS &amp; PAIRING_SECURITY
@@ -295,15 +332,37 @@
 
       <!-- Section: Chat -->
       <section id="chat" class="section">
-        <div class="terminal">
-          <div class="terminal-messages" id="chatMessages">
-            <!-- Rendered via JS -->
+        <div class="chat-workspace">
+          <div class="chat-sessions-sidebar">
+            <div class="chat-sidebar-header">
+              <span class="sidebar-label">// CHAT_SESSIONS</span>
+              <button id="newChatBtn" class="btn-matrix btn-small" title="Start a new isolated chat session">+ NEW</button>
+            </div>
+            <input type="text" id="chatSessionFilter" class="chat-session-filter" placeholder="Filter chats..." autocomplete="off">
+            <ul class="chat-session-list" id="chatSessionList">
+              <!-- Rendered via JS -->
+            </ul>
           </div>
-          <div class="terminal-input">
-            <textarea id="chatInput" placeholder="Command the primary agent here (Shift+Enter for new line)..."></textarea>
-            <button onclick="sendMessage()">
-              Send <div class="loader" id="chatLoader"></div>
-            </button>
+          <div class="terminal">
+            <div class="terminal-session-bar">
+              <div class="terminal-session-meta">
+                <span class="terminal-session-title" id="activeChatTitle">NEW_SESSION</span>
+                <span class="terminal-session-key" id="activeChatKeyBadge"></span>
+              </div>
+              <div class="terminal-session-actions">
+                <button id="renameActiveChatBtn" class="btn-matrix btn-small" title="Rename current chat">RENAME</button>
+                <button id="deleteActiveChatBtn" class="btn-matrix btn-danger btn-small" title="Delete current chat">DELETE</button>
+              </div>
+            </div>
+            <div class="terminal-messages" id="chatMessages">
+              <!-- Rendered via JS -->
+            </div>
+            <div class="terminal-input">
+              <textarea id="chatInput" placeholder="Command the primary agent here (Shift+Enter for new line)..."></textarea>
+              <button onclick="sendMessage()">
+                Send <div class="loader" id="chatLoader"></div>
+              </button>
+            </div>
           </div>
         </div>
       </section>

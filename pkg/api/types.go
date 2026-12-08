@@ -15,6 +15,27 @@ type SessionListResponse struct {
 	Count    int                   `json:"count"`
 }
 
+// CreateSessionRequest creates a new isolated chat session.
+type CreateSessionRequest struct {
+	Key   string `json:"key,omitempty"`
+	Title string `json:"title,omitempty"`
+}
+
+// RenameSessionRequest updates a session's display title.
+type RenameSessionRequest struct {
+	Title string `json:"title"`
+}
+
+// SessionDetailResponse returns a session's metadata and full message history.
+type SessionDetailResponse struct {
+	Key      string              `json:"key"`
+	Title    string              `json:"title,omitempty"`
+	Summary  string              `json:"summary,omitempty"`
+	Created  time.Time           `json:"created"`
+	Updated  time.Time           `json:"updated"`
+	Messages []providers.Message `json:"messages"`
+}
+
 // ResumeSessionRequest is the payload to resume an interrupted session.
 type ResumeSessionRequest struct {
 	SessionKey string `json:"session_key"`
