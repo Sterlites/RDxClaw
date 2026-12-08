@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 type Session struct {
 	Key      string              `json:"key"`
+	Title    string              `json:"title,omitempty"`
 	Messages []providers.Message `json:"messages"`
 	Summary  string              `json:"summary,omitempty"`
 	Created  time.Time           `json:"created"`
@@ -184,6 +186,7 @@ func (sm *SessionManager) Save(key string) error {
 
 	snapshot := Session{
 		Key:     stored.Key,
+		Title:   stored.Title,
 		Summary: stored.Summary,
 		Created: stored.Created,
 		Updated: stored.Updated,
@@ -405,6 +408,8 @@ func (sm *SessionManager) CompactSession(sessionKey string, targetTokens int, es
 // SessionInfo handles the summary of a session for listing.
 type SessionInfo struct {
 	Key        string    `json:"key"`
+	Title      string    `json:"title,omitempty"`
+	Preview    string    `json:"preview,omitempty"`
 	TurnCount  int       `json:"turn_count"`
 	LastUpdate time.Time `json:"last_update"`
 	Summary    string    `json:"summary,omitempty"`
@@ -455,28 +460,162 @@ func (sm *SessionManager) MarkAllInterrupted() []string {
 	return interrupted
 }
 
+func validateSessionKey(key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return os.ErrInvalid
+	}
+	filename := sanitizeFilename(key)
+	if filename == "." || !filepath.IsLocal(filename) || strings.ContainsAny(filename, `/\`) {
+		return os.ErrInvalid
+	}
+	return nil
+}
+
+func sessionPreview(msgs []providers.Message) string {
+	for _, m := range msgs {
+		if m.Role == "user" {
+			txt := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(m.Content, "\n", " "), "\r", ""))
+			if txt != "" {
+				runes := []rune(txt)
+				if len(runes) > 48 {
+					return string(runes[:48]) + "..."
+				}
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+func buildSessionInfo(s *Session) SessionInfo {
+	status := "completed"
+	if len(s.Messages) > 0 {
+		lastMsg := s.Messages[len(s.Messages)-1]
+		if lastMsg.Role == "assistant" && len(lastMsg.ToolCalls) > 0 {
+			status = "interrupted"
+		}
+	}
+	return SessionInfo{
+		Key:        s.Key,
+		Title:      s.Title,
+		Preview:    sessionPreview(s.Messages),
+		TurnCount:  len(s.Messages),
+		LastUpdate: s.Updated,
+		Summary:    s.Summary,
+		Status:     status,
+	}
+}
+
+// GetSession returns a deep copy of the requested session if it exists.
+func (sm *SessionManager) GetSession(key string) (*Session, bool) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+
+	s, ok := sm.sessions[key]
+	if !ok {
+		return nil, false
+	}
+	clone := &Session{
+		Key:      s.Key,
+		Title:    s.Title,
+		Summary:  s.Summary,
+		Created:  s.Created,
+		Updated:  s.Updated,
+		Messages: make([]providers.Message, len(s.Messages)),
+	}
+	copy(clone.Messages, s.Messages)
+	return clone, true
+}
+
+// CreateSession creates a new persisted session with an optional title.
+func (sm *SessionManager) CreateSession(key, title string) (*SessionInfo, error) {
+	if err := validateSessionKey(key); err != nil {
+		return nil, err
+	}
+	title = strings.TrimSpace(title)
+	sm.mu.Lock()
+	s, ok := sm.sessions[key]
+	if !ok {
+		now := time.Now()
+		s = &Session{
+			Key:      key,
+			Title:    title,
+			Messages: []providers.Message{},
+			Created:  now,
+			Updated:  now,
+		}
+		sm.sessions[key] = s
+	} else if title != "" {
+		s.Title = title
+		s.Updated = time.Now()
+	}
+	info := buildSessionInfo(s)
+	sm.mu.Unlock()
+
+	if err := sm.Save(key); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// RenameSession updates a session's display title and persists it atomically.
+func (sm *SessionManager) RenameSession(key, title string) (*SessionInfo, error) {
+	if err := validateSessionKey(key); err != nil {
+		return nil, err
+	}
+	title = strings.TrimSpace(title)
+	sm.mu.Lock()
+	s, ok := sm.sessions[key]
+	if !ok {
+		sm.mu.Unlock()
+		return nil, os.ErrNotExist
+	}
+	s.Title = title
+	s.Updated = time.Now()
+	info := buildSessionInfo(s)
+	sm.mu.Unlock()
+
+	if err := sm.Save(key); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+// DeleteSession removes a session from memory and deletes its persisted file on disk.
+func (sm *SessionManager) DeleteSession(key string) error {
+	if err := validateSessionKey(key); err != nil {
+		return err
+	}
+	sm.mu.Lock()
+	_, ok := sm.sessions[key]
+	if !ok {
+		sm.mu.Unlock()
+		return os.ErrNotExist
+	}
+	delete(sm.sessions, key)
+	storage := sm.storage
+	sm.mu.Unlock()
+
+	if storage != "" {
+		sessionPath := filepath.Join(storage, sanitizeFilename(key)+".json")
+		if err := os.Remove(sessionPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (sm *SessionManager) ListSessions() []SessionInfo {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
 
-	var list []SessionInfo
+	list := make([]SessionInfo, 0, len(sm.sessions))
 	for _, s := range sm.sessions {
-		status := "completed"
-		if len(s.Messages) > 0 {
-			lastMsg := s.Messages[len(s.Messages)-1]
-			// Simplified heuristic: if last msg is assistant but has tool calls, it was likely interrupted
-			if lastMsg.Role == "assistant" && len(lastMsg.ToolCalls) > 0 {
-				status = "interrupted"
-			}
-		}
-
-		list = append(list, SessionInfo{
-			Key:        s.Key,
-			TurnCount:  len(s.Messages),
-			LastUpdate: s.Updated,
-			Summary:    s.Summary,
-			Status:     status,
-		})
+		list = append(list, buildSessionInfo(s))
 	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].LastUpdate.After(list[j].LastUpdate)
+	})
 	return list
 }

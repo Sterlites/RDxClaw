@@ -198,6 +198,10 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /v1/files/content", s.handleGetFileContent)
 	mux.HandleFunc("POST /v1/files/save", s.handleUpdateFileContent)
 	mux.HandleFunc("GET /v1/sessions", s.handleListSessions)
+	mux.HandleFunc("POST /v1/sessions", s.handleCreateSession)
+	mux.HandleFunc("GET /v1/sessions/{key}", s.handleGetSession)
+	mux.HandleFunc("PATCH /v1/sessions/{key}", s.handleRenameSession)
+	mux.HandleFunc("DELETE /v1/sessions/{key}", s.handleDeleteSession)
 	mux.HandleFunc("POST /v1/sessions/resume", s.handleResumeSession)
 	mux.HandleFunc("GET /v1/config/recovery", s.handleGetRecoveryConfig)
 	mux.HandleFunc("POST /v1/config/recovery", s.handleUpdateRecoveryConfig)
@@ -972,6 +976,101 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SessionListResponse{
 		Sessions: sessions,
 		Count:    len(sessions),
+	})
+}
+
+func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	sm := s.agentLoop.GetSessionManager()
+	if sm == nil {
+		writeError(w, http.StatusServiceUnavailable, "session_manager_unavailable", "session manager not initialized")
+		return
+	}
+	var req CreateSessionRequest
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	key := strings.TrimSpace(req.Key)
+	if key == "" {
+		key = fmt.Sprintf("mc-%d", time.Now().UnixMilli())
+	}
+	info, err := sm.CreateSession(key, req.Title)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_session_key", err.Error())
+		return
+	}
+	s.recordEvent("session", "info", fmt.Sprintf("Created chat session: %s", info.Key))
+	writeJSON(w, http.StatusCreated, info)
+}
+
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	sm := s.agentLoop.GetSessionManager()
+	if sm == nil {
+		writeError(w, http.StatusServiceUnavailable, "session_manager_unavailable", "session manager not initialized")
+		return
+	}
+	key := strings.TrimSpace(r.PathValue("key"))
+	if key == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "session key is required")
+		return
+	}
+	sess, ok := sm.GetSession(key)
+	if !ok {
+		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionDetailResponse{
+		Key:      sess.Key,
+		Title:    sess.Title,
+		Summary:  sess.Summary,
+		Created:  sess.Created,
+		Updated:  sess.Updated,
+		Messages: sess.Messages,
+	})
+}
+
+func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
+	sm := s.agentLoop.GetSessionManager()
+	if sm == nil {
+		writeError(w, http.StatusServiceUnavailable, "session_manager_unavailable", "session manager not initialized")
+		return
+	}
+	key := strings.TrimSpace(r.PathValue("key"))
+	var req RenameSessionRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	info, err := sm.RenameSession(key, req.Title)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_session_key", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	sm := s.agentLoop.GetSessionManager()
+	if sm == nil {
+		writeError(w, http.StatusServiceUnavailable, "session_manager_unavailable", "session manager not initialized")
+		return
+	}
+	key := strings.TrimSpace(r.PathValue("key"))
+	if err := sm.DeleteSession(key); err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_session_key", err.Error())
+		return
+	}
+	s.recordEvent("session", "info", fmt.Sprintf("Deleted chat session: %s", key))
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"deleted": true,
+		"key":     key,
 	})
 }
 

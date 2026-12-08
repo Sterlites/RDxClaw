@@ -10,6 +10,15 @@
         { id: 'nav-swarm', text: 'GO TO SWARM MGMT', type: 'NAV', action: () => document.querySelector('[data-target="swarm"]').click() },
         { id: 'nav-skills', text: 'GO TO SKILLS LIB', type: 'NAV', action: () => document.querySelector('[data-target="skills"]').click() },
         { id: 'nav-terminal', text: 'GO TO TERMINAL', type: 'NAV', action: () => document.querySelector('[data-target="chat"]').click() },
+        { id: 'cmd-new-chat', text: 'NEW CHAT SESSION', type: 'CMD', action: () => {
+            document.querySelector('[data-target="chat"]').click();
+            if (typeof createNewChatSession === 'function') createNewChatSession();
+        }},
+        { id: 'nav-routing', text: 'VIEW PROVIDER ROUTING HEALTH', type: 'NAV', action: () => {
+            document.querySelector('[data-target="dashboard"]').click();
+            if (typeof loadProviderRouting === 'function') loadProviderRouting();
+            document.getElementById('providerRoutingCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }},
         { id: 'nav-docs', text: 'GO TO MEMORY DOCS', type: 'NAV', action: () => document.querySelector('[data-target="docs"]').click() },
         { id: 'ui-drawer', text: 'TOGGLE GLOBAL DRAWER', type: 'UI', action: () => document.getElementById('drawerToggle').click() },
         { id: 'theme-matrix', text: 'SET THEME: MATRIX', type: 'THEME', action: () => setTheme('matrix') },

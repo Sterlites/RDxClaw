@@ -139,6 +139,8 @@ document.addEventListener('DOMContentLoaded', () => {
   
   loadStatus(); // Initial paint
   loadChannelsStatus(); // Live Telegram/WhatsApp & pairing status
+  loadProviderRouting(); // Live LLM provider routing & failover health
+  loadChatSessions(); // Persisted multi-chat sessions
   initEventSource(); // Real-time uplink
   startLocalClock(); // Local clock ticker independent of SSE
   
@@ -233,6 +235,20 @@ function initEventSource() {
   eventSource.addEventListener('EPISODE_UPDATED', () => {
     const active = document.querySelector('.section.active');
     if (active && active.id === 'reasoning') loadReasoningMemory();
+  });
+
+  eventSource.addEventListener('PROVIDER_FAILOVER', (e) => {
+    try {
+      const payload = JSON.parse(e.data);
+      const ev = payload.data || {};
+      const fromId = ev.from_id || 'primary';
+      const toId = ev.to_id || 'fallback';
+      const reason = ev.reason || 'failover';
+      showToast(`LLM FAILOVER: ${fromId} -> ${toId} (${reason})`, 'error');
+      loadProviderRouting();
+    } catch (err) {
+      console.error("Failed to parse PROVIDER_FAILOVER event:", err);
+    }
   });
 
   eventSource.addEventListener('activity', (e) => {
@@ -444,6 +460,9 @@ async function loadStatus() {
 }
 
 function renderStatus(data) {
+  if (data && data.routing) {
+    renderProviderRouting(data.routing);
+  }
 
   // Real-time Clock
   const clockEl = document.getElementById('systemClock');
@@ -1125,7 +1144,8 @@ function renderChat() {
 }
 
 
-const SESSION_ID = 'mc-' + Date.now();
+let activeSessionKey = localStorage.getItem('rdxclaw_active_session') || ('mc-' + Date.now());
+let chatSessions = [];
 
 async function sendMessage(source = 'main') {
   const inputId = source === 'drawer' ? 'drawerInput' : 'chatInput';
@@ -1152,7 +1172,7 @@ async function sendMessage(source = 'main') {
       body: JSON.stringify({
         messages: chatMessages.slice(-20), // Send last 20 messages for context
         channel: 'mission-control',
-        session_key: SESSION_ID,
+        session_key: activeSessionKey,
         stream: true
       })
     });
@@ -1238,6 +1258,7 @@ async function sendMessage(source = 'main') {
 
   if (loader) loader.classList.remove('active');
   renderChat();
+  loadChatSessions();
 }
 
 async function loadSessions() {
@@ -1321,8 +1342,8 @@ async function checkRecovery() {
 }
 
 function viewSessionLogs(key) {
-  // Mock: in real use, this would load the session history into the terminal view
-  alert(`Loading context logs for ${key}...`);
+  document.querySelector('[data-target="chat"]')?.click();
+  selectChatSession(key);
 }
 
 document.getElementById('chatInput').addEventListener('keypress', function (e) {
@@ -1729,5 +1750,304 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('whLiveSendBtn')?.addEventListener('click', () => runWebhookTest(false));
   document.getElementById('hitlAlertOpenBtn')?.addEventListener('click', () => {
     document.querySelector('[data-target="business"]')?.click();
+  });
+});
+
+
+// --- Multi-Chat Session Management ---
+function setActiveSession(key, title) {
+  activeSessionKey = key;
+  try { localStorage.setItem('rdxclaw_active_session', key); } catch (_) {}
+  const titleEl = document.getElementById('activeChatTitle');
+  const keyBadge = document.getElementById('activeChatKeyBadge');
+  if (titleEl) titleEl.textContent = title || key;
+  if (keyBadge) keyBadge.textContent = `[ ${key} ]`;
+  const drawerTitle = document.querySelector('#terminalDrawer .drawer-title');
+  if (drawerTitle) drawerTitle.textContent = `// TERMINAL: ${title || key}`;
+  renderChatSessionsSidebar();
+}
+
+function hydrateSessionMessages(messages) {
+  const hydrated = [];
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return [{
+      role: 'assistant',
+      content: 'Uplink established. Ready for instructions in this isolated session.',
+      toolOutputs: [],
+      timestamp: new Date()
+    }];
+  }
+  for (const m of messages) {
+    if (!m || !m.role || m.role === 'system') continue;
+    if (m.role === 'tool') {
+      const toolChunk = classifyToolChunk(m.content || '') || {
+        toolName: 'tool_result',
+        status: 'OK',
+        sizeLabel: formatByteSize(String(m.content || '').length),
+        preview: String(m.content || '').slice(0, MAX_TOOL_UI_PREVIEW)
+      };
+      let target = hydrated.length > 0 && hydrated[hydrated.length - 1].role === 'assistant'
+        ? hydrated[hydrated.length - 1]
+        : null;
+      if (!target) {
+        target = { role: 'assistant', content: '', toolOutputs: [], timestamp: new Date() };
+        hydrated.push(target);
+      }
+      if (!Array.isArray(target.toolOutputs)) target.toolOutputs = [];
+      target.toolOutputs.push(toolChunk);
+      continue;
+    }
+    hydrated.push({
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: String(m.content || ''),
+      toolOutputs: [],
+      timestamp: new Date()
+    });
+  }
+  return hydrated.length > 0 ? hydrated : [{
+    role: 'assistant',
+    content: 'Session ready. Send a message to begin.',
+    toolOutputs: [],
+    timestamp: new Date()
+  }];
+}
+
+async function loadChatSessions() {
+  const data = await fetchJSON('/sessions');
+  if (!data || !Array.isArray(data.sessions)) return;
+  chatSessions = data.sessions.slice().sort((a, b) => new Date(b.last_update) - new Date(a.last_update));
+
+  const existing = chatSessions.find(s => s.key === activeSessionKey);
+  if (existing) {
+    const titleEl = document.getElementById('activeChatTitle');
+    const keyBadge = document.getElementById('activeChatKeyBadge');
+    if (titleEl) titleEl.textContent = existing.title || existing.preview || existing.key;
+    if (keyBadge) keyBadge.textContent = `[ ${existing.key} ]`;
+  } else if (chatSessions.length > 0 && chatMessages.length <= 1) {
+    await selectChatSession(chatSessions[0].key);
+    return;
+  } else {
+    setActiveSession(activeSessionKey, 'NEW_SESSION');
+    return;
+  }
+  renderChatSessionsSidebar();
+}
+
+function renderChatSessionsSidebar() {
+  const listEl = document.getElementById('chatSessionList');
+  if (!listEl) return;
+  const filterVal = (document.getElementById('chatSessionFilter')?.value || '').trim().toLowerCase();
+  listEl.innerHTML = '';
+
+  const filtered = chatSessions.filter(s => {
+    if (!filterVal) return true;
+    return (s.title || '').toLowerCase().includes(filterVal) ||
+           (s.preview || '').toLowerCase().includes(filterVal) ||
+           (s.key || '').toLowerCase().includes(filterVal);
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<li class="empty-state" style="padding:10px;">No chat sessions yet. Click + NEW to start one.</li>';
+    return;
+  }
+
+  filtered.forEach(sess => {
+    const li = document.createElement('li');
+    li.className = 'chat-session-item' + (sess.key === activeSessionKey ? ' active' : '');
+    const displayTitle = sess.title || sess.preview || sess.key;
+    const updatedStr = sess.last_update ? new Date(sess.last_update).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+
+    li.innerHTML = `
+      <div class="chat-session-item-top">
+        <span class="chat-session-item-title" title="${escapeHTML(displayTitle)}">${escapeHTML(displayTitle)}</span>
+        <div class="chat-session-item-actions">
+          <button class="btn-matrix chat-icon-btn chat-rename-btn" title="Rename">✎</button>
+          <button class="btn-matrix btn-danger chat-icon-btn chat-delete-btn" title="Delete">×</button>
+        </div>
+      </div>
+      <div class="chat-session-item-meta">
+        <span>${escapeHTML(String(sess.turn_count || 0))} msgs</span>
+        <span>${escapeHTML(updatedStr)}</span>
+      </div>
+    `;
+
+    li.addEventListener('click', (e) => {
+      if (e.target.closest('.chat-icon-btn')) return;
+      selectChatSession(sess.key);
+    });
+    li.querySelector('.chat-rename-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      renameChatSession(sess.key, sess.title || '');
+    });
+    li.querySelector('.chat-delete-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteChatSession(sess.key);
+    });
+    listEl.appendChild(li);
+  });
+}
+
+async function selectChatSession(key) {
+  const detail = await fetchJSON(`/sessions/${encodeURIComponent(key)}`);
+  if (!detail) return;
+  chatMessages = hydrateSessionMessages(detail.messages);
+  setActiveSession(detail.key, detail.title || detail.key);
+  renderChat();
+}
+
+async function createNewChatSession(initialTitle) {
+  let title = initialTitle;
+  if (title === undefined) {
+    const input = prompt('Name for new chat session (optional):', '');
+    if (input === null) return;
+    title = input.trim();
+  }
+  const created = await fetchJSON('/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: title || '' })
+  });
+  if (!created || !created.key) return;
+  chatMessages = hydrateSessionMessages([]);
+  setActiveSession(created.key, created.title || created.key);
+  renderChat();
+  showToast(`NEW CHAT CREATED: ${created.title || created.key}`, 'success');
+  await loadChatSessions();
+}
+
+async function renameChatSession(key, currentTitle) {
+  const nextTitle = prompt('Rename chat session:', currentTitle || '');
+  if (nextTitle === null) return;
+  const updated = await fetchJSON(`/sessions/${encodeURIComponent(key)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: nextTitle.trim() })
+  });
+  if (!updated) return;
+  if (key === activeSessionKey) {
+    setActiveSession(key, updated.title || key);
+  }
+  showToast('SESSION_RENAMED', 'success');
+  await loadChatSessions();
+}
+
+async function deleteChatSession(key) {
+  if (!confirm(`Delete chat session "${key}" and its persisted history?`)) return;
+  const res = await fetchJSON(`/sessions/${encodeURIComponent(key)}`, { method: 'DELETE' });
+  if (!res || !res.deleted) return;
+  showToast(`SESSION_DELETED: ${key}`, 'success');
+  chatSessions = chatSessions.filter(s => s.key !== key);
+  if (key === activeSessionKey) {
+    if (chatSessions.length > 0) {
+      await selectChatSession(chatSessions[0].key);
+    } else {
+      const freshKey = 'mc-' + Date.now();
+      chatMessages = hydrateSessionMessages([]);
+      setActiveSession(freshKey, 'NEW_SESSION');
+      renderChat();
+    }
+  }
+  await loadChatSessions();
+}
+
+// --- Live Provider Routing & Failover Observability ---
+async function loadProviderRouting() {
+  const snap = await fetchJSON('/providers/routing');
+  if (snap) renderProviderRouting(snap);
+}
+
+function renderProviderRouting(snap) {
+  if (!snap) return;
+  const endpoints = Array.isArray(snap.endpoints) ? snap.endpoints : [];
+  const failovers = Array.isArray(snap.recent_failovers) ? snap.recent_failovers : [];
+  const total = snap.total_endpoints || endpoints.length;
+  const healthy = typeof snap.healthy_endpoints === 'number' ? snap.healthy_endpoints : 0;
+  const activeProv = snap.active_provider || (endpoints[0] && endpoints[0].provider) || '--';
+  const activeModel = snap.active_model || (endpoints[0] && endpoints[0].model) || '--';
+
+  const pill = document.getElementById('topbarProviderBadge');
+  const pillText = document.getElementById('topbarProviderText');
+  if (pill && pillText) {
+    pillText.textContent = `LLM: ${activeProv} / ${activeModel} (${healthy}/${total})`;
+    pill.classList.remove('state-degraded', 'state-down');
+    if (total > 0 && healthy === 0) {
+      pill.classList.add('state-down');
+    } else if (total > 0 && healthy < total) {
+      pill.classList.add('state-degraded');
+    }
+  }
+
+  const activeVal = document.getElementById('routingActiveVal');
+  const stratVal = document.getElementById('routingStrategyVal');
+  const healthyVal = document.getElementById('routingHealthyVal');
+  const failVal = document.getElementById('routingFailoversVal');
+  if (activeVal) activeVal.textContent = `${activeProv} / ${activeModel}`;
+  if (stratVal) stratVal.textContent = String(snap.strategy || 'single').toUpperCase();
+  if (healthyVal) healthyVal.textContent = `${healthy} / ${total}`;
+  if (failVal) failVal.textContent = String(snap.total_failovers || 0);
+
+  const tbody = document.getElementById('routingEndpointsBody');
+  if (tbody) {
+    tbody.innerHTML = '';
+    if (endpoints.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" class="empty-state">No LLM endpoints registered.</td></tr>';
+    } else {
+      endpoints.forEach(ep => {
+        const state = String(ep.state || 'healthy').toLowerCase();
+        const cdSec = Number(ep.cooldown_remaining_sec || 0);
+        let stateText = state.toUpperCase();
+        if ((state === 'cooldown' || state === 'open') && cdSec > 0) {
+          stateText = `${stateText} (${cdSec}s)`;
+        }
+        const isActive = ep.id && ep.id === snap.active_endpoint_id;
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><span class="agent-id">${escapeHTML(String(ep.id || ''))}</span>${isActive ? ' <span class="badge">ACTIVE</span>' : ''}</td>
+          <td><strong>${escapeHTML(String(ep.provider || ''))}</strong><div style="font-size:0.74rem; color:var(--matrix-dim);">${escapeHTML(String(ep.model || ''))}</div></td>
+          <td><code>${escapeHTML(String(ep.key_masked || '(none)'))}</code></td>
+          <td><span class="routing-state-badge state-${escapeHTML(state)}">${escapeHTML(stateText)}</span></td>
+          <td>${escapeHTML(String(ep.total_requests || 0))} / ${escapeHTML(String(ep.total_failures || 0))}</td>
+          <td style="font-size:0.76rem; color:var(--matrix-dim); max-width:260px; word-break:break-word;">${escapeHTML(String(ep.last_error || '—'))}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+  }
+
+  const feedEl = document.getElementById('routingFailoversList');
+  if (feedEl) {
+    if (failovers.length === 0) {
+      feedEl.className = 'failover-feed empty-state';
+      feedEl.textContent = 'No failovers recorded — primary endpoint healthy.';
+    } else {
+      feedEl.className = 'failover-feed';
+      feedEl.innerHTML = failovers.slice().reverse().slice(0, 12).map(ev => {
+        const ts = ev.timestamp ? new Date(ev.timestamp).toLocaleTimeString() : '';
+        const codeStr = ev.status_code ? ` HTTP ${ev.status_code}` : '';
+        const cdStr = ev.cooldown_sec ? ` · cooldown ${ev.cooldown_sec}s` : '';
+        return `
+          <div class="failover-feed-item">
+            <span><strong>${escapeHTML(String(ev.from_id || ''))}</strong> → <strong>${escapeHTML(String(ev.to_id || ''))}</strong> (${escapeHTML(String(ev.reason || ''))}${escapeHTML(codeStr)}${escapeHTML(cdStr)})</span>
+            <span style="color:var(--matrix-dim);">${escapeHTML(ts)}</span>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('newChatBtn')?.addEventListener('click', () => createNewChatSession());
+  document.getElementById('chatSessionFilter')?.addEventListener('input', renderChatSessionsSidebar);
+  document.getElementById('renameActiveChatBtn')?.addEventListener('click', () => {
+    const cur = chatSessions.find(s => s.key === activeSessionKey);
+    renameChatSession(activeSessionKey, cur ? cur.title : '');
+  });
+  document.getElementById('deleteActiveChatBtn')?.addEventListener('click', () => deleteChatSession(activeSessionKey));
+  document.getElementById('refreshRoutingBtn')?.addEventListener('click', loadProviderRouting);
+  document.getElementById('topbarProviderBadge')?.addEventListener('click', () => {
+    document.querySelector('[data-target="dashboard"]')?.click();
+    loadProviderRouting();
+    document.getElementById('providerRoutingCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
 });
