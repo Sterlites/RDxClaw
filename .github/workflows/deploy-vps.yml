@@ -108,7 +108,7 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT || 22 }}
-          envs: RDXCLAW_PROVIDER,RDXCLAW_API_KEY,RDXCLAW_MODEL,RDXCLAW_SERVER_API_KEY
+          envs: RDXCLAW_PROVIDER,RDXCLAW_API_KEY,RDXCLAW_MODEL,RDXCLAW_SERVER_API_KEY,RDXCLAW_FALLBACKS
           script: |
             set -e
             # Write env file from CI secrets
@@ -119,6 +119,10 @@ jobs:
             RDXCLAW_MODEL=$RDXCLAW_MODEL
             RDXCLAW_SERVER_API_KEY=$RDXCLAW_SERVER_API_KEY
             ENVEOF
+            if [ -n "$RDXCLAW_FALLBACKS" ]; then
+              ESCAPED_FALLBACKS=$(printf '%s' "$RDXCLAW_FALLBACKS" | tr -d '\r\n' | sed 's/\\/\\\\/g; s/"/\\"/g')
+              printf 'RDXCLAW_FALLBACKS="%s"\n' "$ESCAPED_FALLBACKS" >> ~/.rdxclaw/env
+            fi
             chmod 600 ~/.rdxclaw/env
 
             mkdir -p ~/scripts
@@ -131,6 +135,7 @@ jobs:
           RDXCLAW_API_KEY: ${{ secrets.RDXCLAW_API_KEY }}
           RDXCLAW_MODEL: ${{ secrets.RDXCLAW_MODEL }}
           RDXCLAW_SERVER_API_KEY: ${{ secrets.RDXCLAW_SERVER_API_KEY }}
+          RDXCLAW_FALLBACKS: ${{ secrets.RDXCLAW_FALLBACKS }}
 
   notify:
     name: Notify
