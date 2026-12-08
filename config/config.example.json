@@ -128,5 +128,17 @@
   "gateway": {
     "host": "0.0.0.0",
     "port": 18790
-  }
+  },
+  "triggers": [
+    {
+      "id": "github-pr",
+      "name": "GitHub PR Triage",
+      "enabled": false,
+      "secret": "CHANGE_ME_HMAC_SHA256_SECRET",
+      "prompt_template": "Triage this GitHub {{event}} webhook payload and summarize required actions:\n\n{{payload}}",
+      "session_prefix": "hook-github-pr",
+      "max_payload_bytes": 262144,
+      "rate_limit_per_min": 30
+    }
+  ]
 }
