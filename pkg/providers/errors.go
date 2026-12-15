@@ -213,11 +213,12 @@ func ClassifyFailure(err error) FailureClassification {
 		}
 	}
 
-	// Model / endpoint misconfiguration (404)
-	if statusCode == http.StatusNotFound ||
+	// Model / endpoint misconfiguration or retirement (404 / 410)
+	if statusCode == http.StatusNotFound || statusCode == http.StatusGone ||
 		strings.Contains(msg, "model not found") ||
 		strings.Contains(msg, "does not exist") ||
-		strings.Contains(msg, "status: 404") {
+		strings.Contains(msg, "status: 404") ||
+		strings.Contains(msg, "status: 410") {
 		return FailureClassification{
 			Kind:              FailureNotFound,
 			Rotatable:         true,

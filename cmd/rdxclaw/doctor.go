@@ -29,6 +29,7 @@ func runDoctorCLI(args []string, cfg *config.Config, stdout, stderr io.Writer) i
 	live := fs.Bool("live", false, "Run live chat completion probes against all configured endpoints")
 	strict := fs.Bool("strict", false, "Require ALL configured endpoints to succeed (default requires >=1)")
 	timeout := fs.Duration("timeout", 15*time.Second, "Per-endpoint probe timeout")
+	retries := fs.Int("retries", 0, "Extra retry attempts per endpoint on transient/timeout errors")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -62,6 +63,7 @@ func runDoctorCLI(args []string, cfg *config.Config, stdout, stderr io.Writer) i
 
 	report := providers.RunDoctor(context.Background(), endpoints, providers.DoctorOptions{
 		Timeout:   *timeout,
+		Retries:   *retries,
 		Strict:    *strict,
 		Prompt:    "Reply with OK",
 		MaxTokens: 5,

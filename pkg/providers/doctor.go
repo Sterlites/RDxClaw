@@ -13,11 +13,13 @@ import (
 
 // DoctorOptions configures live provider preflight probes.
 type DoctorOptions struct {
-	Timeout    time.Duration
-	Strict     bool
-	Prompt     string
-	MaxTokens  int
-	SecretList []string // optional raw secrets to scrub from any echoed upstream error text
+	Timeout      time.Duration
+	Retries      int           // extra attempts on transient/rate-limit failures (0 = no retries)
+	RetryBackoff time.Duration // delay between retry attempts (defaults to 2s when Retries > 0)
+	Strict       bool
+	Prompt       string
+	MaxTokens    int
+	SecretList   []string // optional raw secrets to scrub from any echoed upstream error text
 }
 
 // ProbeResult captures the outcome of a single live endpoint check.
@@ -29,6 +31,7 @@ type ProbeResult struct {
 	KeyMasked       string        `json:"key_masked"`
 	Success         bool          `json:"success"`
 	StatusCode      int           `json:"status_code,omitempty"`
+	Attempts        int           `json:"attempts,omitempty"`
 	Latency         time.Duration `json:"latency_ns"`
 	LatencyMs       int64         `json:"latency_ms"`
 	ErrorSnippet    string        `json:"error_snippet,omitempty"`
@@ -143,44 +146,69 @@ func probeEndpoint(ctx context.Context, ep *RouteEndpoint, opts DoctorOptions, s
 		return res
 	}
 
-	pCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
-	defer cancel()
+	maxAttempts := 1
+	if opts.Retries > 0 {
+		maxAttempts += opts.Retries
+	}
+	backoff := opts.RetryBackoff
+	if backoff <= 0 {
+		backoff = 2 * time.Second
+	}
 
-	start := time.Now()
-	resp, err := ep.Provider.Chat(
-		pCtx,
-		[]Message{{Role: "user", Content: opts.Prompt}},
-		nil,
-		ep.Model,
-		map[string]interface{}{
-			"max_tokens":  opts.MaxTokens,
-			"temperature": 0,
-		},
-	)
-	res.Latency = time.Since(start)
-	res.LatencyMs = res.Latency.Milliseconds()
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		res.Attempts = attempt
+		pCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
+		start := time.Now()
+		resp, err := ep.Provider.Chat(
+			pCtx,
+			[]Message{{Role: "user", Content: opts.Prompt}},
+			nil,
+			ep.Model,
+			map[string]interface{}{
+				"max_tokens":  opts.MaxTokens,
+				"temperature": 0,
+			},
+		)
+		cancel()
+		res.Latency = time.Since(start)
+		res.LatencyMs = res.Latency.Milliseconds()
 
-	if err != nil {
+		if err == nil {
+			res.Success = true
+			res.StatusCode = http.StatusOK
+			res.ErrorSnippet = ""
+			if resp != nil {
+				preview := strings.TrimSpace(strings.ReplaceAll(resp.Content, "\n", " "))
+				if len(preview) > 40 {
+					preview = preview[:40] + "..."
+				}
+				res.ResponsePreview = preview
+			}
+			return res
+		}
+
 		res.Success = false
+		classification := ClassifyFailure(err)
 		var apiErr *APIError
 		if errors.As(err, &apiErr) {
 			res.StatusCode = apiErr.StatusCode
 		} else {
-			c := ClassifyFailure(err)
-			res.StatusCode = c.StatusCode
+			res.StatusCode = classification.StatusCode
 		}
 		res.ErrorSnippet = scrubSecrets(sanitizeErrorString(err.Error()), secrets)
-		return res
-	}
 
-	res.Success = true
-	res.StatusCode = http.StatusOK
-	if resp != nil {
-		preview := strings.TrimSpace(strings.ReplaceAll(resp.Content, "\n", " "))
-		if len(preview) > 40 {
-			preview = preview[:40] + "..."
+		retryable := classification.Kind == FailureTransient || classification.Kind == FailureRateLimit
+		if !retryable || attempt >= maxAttempts || ctx.Err() != nil {
+			return res
 		}
-		res.ResponsePreview = preview
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return res
+		case <-timer.C:
+		}
 	}
 	return res
 }
@@ -222,13 +250,22 @@ func FormatDoctorReport(w io.Writer, report *DoctorReport) {
 		if keyStr == "" {
 			keyStr = "(none)"
 		}
+		attemptsStr := ""
+		if r.Attempts > 1 {
+			attemptsStr = fmt.Sprintf("  attempts=%d", r.Attempts)
+		}
 		fmt.Fprintf(w, "[%s] %-22s provider=%-10s model=%s\n", statusLabel, r.ID, r.Provider, r.Model)
-		fmt.Fprintf(w, "       url=%s  key=%s  status=%s  latency=%dms\n", r.EndpointURL, keyStr, httpStr, r.LatencyMs)
+		fmt.Fprintf(w, "       url=%s  key=%s  status=%s  latency=%dms%s\n", r.EndpointURL, keyStr, httpStr, r.LatencyMs, attemptsStr)
 		if r.Success && r.ResponsePreview != "" {
 			fmt.Fprintf(w, "       reply=%q\n", r.ResponsePreview)
 		}
 		if !r.Success && r.ErrorSnippet != "" {
 			fmt.Fprintf(w, "       error=%s\n", r.ErrorSnippet)
+		}
+		if !r.Success {
+			if hint := probeFailureHint(r); hint != "" {
+				fmt.Fprintf(w, "       hint=%s\n", hint)
+			}
 		}
 	}
 	fmt.Fprintln(w, strings.Repeat("=", 76))
@@ -238,4 +275,18 @@ func FormatDoctorReport(w io.Writer, report *DoctorReport) {
 	}
 	fmt.Fprintf(w, "Summary: %d/%d endpoints passed (%d failed) -> %s\n",
 		report.Passed, len(report.Results), report.Failed, overall)
+}
+
+func probeFailureHint(r ProbeResult) string {
+	switch r.StatusCode {
+	case http.StatusNotFound, http.StatusGone:
+		return "model or endpoint unavailable/deprecated; verify model ID and account tier access"
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "authentication failed; verify API key is valid and active"
+	}
+	lower := strings.ToLower(r.ErrorSnippet)
+	if strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timeout") {
+		return "request timed out; consider raising --timeout or --retries for slower hosted models"
+	}
+	return ""
 }
