@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Sterlites/RDxClaw/pkg/config"
@@ -69,4 +70,29 @@ func TestRunDoctorCLI_ExitCodesAndSecretRedaction(t *testing.T) {
 	code = runDoctorCLI([]string{"--live", "--timeout", "2s"}, cfgAllFail, &out, &errBuf)
 	assert.Equal(t, 1, code)
 	assert.NotContains(t, out.String(), secretFail)
+}
+
+func TestRunDoctorCLI_RetriesFlag(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Provider = "nvidia"
+	cfg.Agents.Defaults.Model = "kimi"
+	cfg.Providers.Nvidia.APIKey = "nvapi-RETRY_TEST_123456"
+	cfg.Providers.Nvidia.APIBase = srv.URL
+
+	var out, errBuf bytes.Buffer
+	code := runDoctorCLI([]string{"--live", "--timeout", "1s", "--retries", "1"}, cfg, &out, &errBuf)
+	assert.Equal(t, 0, code)
+	assert.Equal(t, int32(2), calls.Load())
+	assert.Contains(t, out.String(), "attempts=2")
 }

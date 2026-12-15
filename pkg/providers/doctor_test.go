@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,4 +169,107 @@ func TestResolveEndpoints_PopulatesResolvedBaseURLs(t *testing.T) {
 	require.Len(t, eps, 2)
 	assert.Equal(t, "https://api.groq.com/openai/v1", eps[0].APIBase)
 	assert.Equal(t, "https://integrate.api.nvidia.com/v1", eps[1].APIBase)
+}
+
+func TestRunDoctor_RetriesOnlyTransientFailuresAndHandlesHTTP410(t *testing.T) {
+	var timeoutCalls, srv503Calls, srv404Calls, srv410Calls, srv401Calls atomic.Int32
+
+	srvFlakyTimeout := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if timeoutCalls.Add(1) == 1 {
+			select {
+			case <-time.After(1 * time.Second):
+			case <-r.Context().Done():
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`))
+	}))
+	defer srvFlakyTimeout.Close()
+
+	srvFlaky503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if srv503Calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"overloaded"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}`))
+	}))
+	defer srvFlaky503.Close()
+
+	srv404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv404Calls.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"model_not_found"}}`))
+	}))
+	defer srv404.Close()
+
+	srv410 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv410Calls.Add(1)
+		w.WriteHeader(http.StatusGone)
+		_, _ = w.Write([]byte(`{"status":410,"detail":"model end of life"}`))
+	}))
+	defer srv410.Close()
+
+	srv401 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv401Calls.Add(1)
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid_api_key"}`))
+	}))
+	defer srv401.Close()
+
+	endpoints := []*RouteEndpoint{
+		{ID: "flaky-timeout", ProviderName: "nvidia", Model: "kimi", APIBase: srvFlakyTimeout.URL, Provider: NewHTTPProvider("k1", srvFlakyTimeout.URL, "", 5)},
+		{ID: "flaky-503", ProviderName: "nvidia", Model: "kimi", APIBase: srvFlaky503.URL, Provider: NewHTTPProvider("k2", srvFlaky503.URL, "", 5)},
+		{ID: "perm-404", ProviderName: "groq", Model: "retired-model", APIBase: srv404.URL, Provider: NewHTTPProvider("k3", srv404.URL, "", 5)},
+		{ID: "perm-410", ProviderName: "nvidia", Model: "eol-model", APIBase: srv410.URL, Provider: NewHTTPProvider("k4", srv410.URL, "", 5)},
+		{ID: "perm-401", ProviderName: "openai", Model: "gpt-4o", APIBase: srv401.URL, Provider: NewHTTPProvider("k5", srv401.URL, "", 5)},
+	}
+
+	report := RunDoctor(context.Background(), endpoints, DoctorOptions{
+		Timeout:      120 * time.Millisecond,
+		Retries:      2,
+		RetryBackoff: 10 * time.Millisecond,
+	})
+
+	require.Len(t, report.Results, 5)
+	assert.Equal(t, 2, report.Passed)
+	assert.Equal(t, 3, report.Failed)
+	assert.True(t, report.Healthy())
+
+	assert.True(t, report.Results[0].Success)
+	assert.Equal(t, 2, report.Results[0].Attempts)
+	assert.Equal(t, int32(2), timeoutCalls.Load())
+	assert.Empty(t, report.Results[0].ErrorSnippet)
+
+	assert.True(t, report.Results[1].Success)
+	assert.Equal(t, 2, report.Results[1].Attempts)
+	assert.Equal(t, int32(2), srv503Calls.Load())
+
+	assert.False(t, report.Results[2].Success)
+	assert.Equal(t, 1, report.Results[2].Attempts)
+	assert.Equal(t, int32(1), srv404Calls.Load())
+
+	assert.False(t, report.Results[3].Success)
+	assert.Equal(t, http.StatusGone, report.Results[3].StatusCode)
+	assert.Equal(t, 1, report.Results[3].Attempts)
+	assert.Equal(t, int32(1), srv410Calls.Load())
+
+	assert.False(t, report.Results[4].Success)
+	assert.Equal(t, 1, report.Results[4].Attempts)
+	assert.Equal(t, int32(1), srv401Calls.Load())
+
+	// Verify HTTP 410 classification opens circuit immediately as FailureNotFound
+	c410 := ClassifyFailure(&APIError{StatusCode: http.StatusGone, Body: "end of life"})
+	assert.Equal(t, FailureNotFound, c410.Kind)
+	assert.True(t, c410.Rotatable)
+	assert.True(t, c410.OpenCircuitNow)
+
+	var buf bytes.Buffer
+	FormatDoctorReport(&buf, report)
+	rendered := buf.String()
+	assert.Contains(t, rendered, "attempts=2")
+	assert.Contains(t, rendered, "HTTP 410")
+	assert.Contains(t, rendered, "unavailable/deprecated")
 }

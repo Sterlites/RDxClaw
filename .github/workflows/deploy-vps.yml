@@ -82,7 +82,9 @@ jobs:
           RDXCLAW_FALLBACKS: ${{ secrets.RDXCLAW_FALLBACKS }}
         run: |
           echo "🩺 Running live LLM provider preflight..."
-          ./build/${{ env.BINARY_NAME }} doctor --live
+          # Allow headroom and bounded retries for slow hosted reasoning endpoints (e.g. NVIDIA NIM);
+          # permanent failures (401/403/404/410) still fail fast without retrying.
+          ./build/${{ env.BINARY_NAME }} doctor --live --timeout 45s --retries 2
 
       - name: SCP Binary to VPS
         uses: appleboy/scp-action@v1
